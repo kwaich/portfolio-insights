@@ -1,0 +1,881 @@
+:root {
+  --radius: 0.625rem;
+  --background: hsl(0 0% 100%);
+  --foreground: hsl(240 10% 3.9%);
+  --card: hsl(0 0% 100%);
+  --card-foreground: hsl(240 10% 3.9%);
+  --popover: hsl(0 0% 100%);
+  --popover-foreground: hsl(240 10% 3.9%);
+  --primary: hsl(240 5.9% 10%);
+  --primary-foreground: hsl(0 0% 98%);
+  --secondary: hsl(240 4.8% 95.9%);
+  --secondary-foreground: hsl(240 5.9% 10%);
+  --muted: hsl(240 4.8% 95.9%);
+  --muted-foreground: hsl(240 3.8% 46.1%);
+  --accent: hsl(240 4.8% 95.9%);
+  --accent-foreground: hsl(240 5.9% 10%);
+  --destructive: hsl(0 72.2% 50.6%);
+  --success: hsl(142.1 76.2% 36.3%);
+  --success-foreground: hsl(0 0% 100%);
+  --warning: hsl(38 92% 50%);
+  --warning-foreground: hsl(0 0% 100%);
+  --border: hsl(240 5.9% 90%);
+  --input: hsl(240 5.9% 90%);
+  --input-bg: hsl(0 0% 100%);
+  --ring: hsl(240 5.9% 10%);
+  --input-height: 2.25rem;
+
+  /* Wealthfolio chart palette (light mode) */
+  --chart-1: #2563eb; /* Price - blue */
+  --chart-2: #f59e0b; /* FX - amber */
+  --chart-3: #10b981; /* Income - emerald */
+  --chart-4: #8b5cf6;
+  --chart-5: #ec4899;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  border-color: var(--border);
+  border-style: solid;
+  border-width: 0;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #fafafa;
+  color: var(--foreground);
+  font-family:
+    Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    Roboto,
+    'Helvetica Neue',
+    Arial,
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* Layout & Page */
+.relative {
+  position: relative;
+}
+.absolute {
+  position: absolute;
+}
+.sticky {
+  position: sticky;
+}
+.inset-0 {
+  inset: 0;
+}
+.top-0 {
+  top: 0;
+}
+.z-10 {
+  z-index: 10;
+}
+.z-20 {
+  z-index: 20;
+}
+.z-50 {
+  z-index: 50;
+}
+.block {
+  display: block;
+}
+.inline {
+  display: inline;
+}
+.inline-block {
+  display: inline-block;
+}
+.flex {
+  display: flex;
+}
+.inline-flex {
+  display: inline-flex;
+}
+.grid {
+  display: grid;
+}
+.hidden {
+  display: none;
+}
+.flex-col {
+  flex-direction: column;
+}
+.flex-row {
+  flex-direction: row;
+}
+.flex-wrap {
+  flex-wrap: wrap;
+}
+.flex-1 {
+  flex: 1 1 0%;
+}
+.shrink-0 {
+  flex-shrink: 0;
+}
+.items-center {
+  align-items: center;
+}
+.items-start {
+  align-items: flex-start;
+}
+.items-end {
+  align-items: flex-end;
+}
+.justify-center {
+  justify-content: center;
+}
+.justify-between {
+  justify-content: space-between;
+}
+.justify-start {
+  justify-content: flex-start;
+}
+.overflow-hidden {
+  overflow: hidden;
+}
+.overflow-auto {
+  overflow: auto;
+}
+.overflow-x-auto {
+  overflow-x: auto;
+}
+.overflow-y-auto {
+  overflow-y: auto;
+}
+.min-h-screen {
+  min-height: 100vh;
+}
+.min-w-0 {
+  min-width: 0;
+}
+.w-full {
+  width: 100%;
+}
+.h-full {
+  height: 100%;
+}
+.w-3 {
+  width: 0.75rem;
+}
+.h-3 {
+  height: 0.75rem;
+}
+.w-4 {
+  width: 1rem;
+}
+.h-4 {
+  height: 1rem;
+}
+.h-2 {
+  height: 0.5rem;
+}
+.w-2 {
+  width: 0.5rem;
+}
+.h-8 {
+  height: 2rem;
+}
+.h-9 {
+  height: 2.25rem;
+}
+.h-10 {
+  height: 2.5rem;
+}
+.h-12 {
+  height: 3rem;
+}
+.h-14 {
+  height: 3.5rem;
+}
+.h-96 {
+  height: 24rem;
+}
+.w-\[220px\] {
+  width: 220px;
+}
+.max-w-xs {
+  max-width: 20rem;
+}
+.max-w-full {
+  max-width: 100%;
+}
+.mx-auto {
+  margin-left: auto;
+  margin-right: auto;
+}
+.ml-1 {
+  margin-left: 0.25rem;
+}
+.ml-2 {
+  margin-left: 0.5rem;
+}
+.mr-2 {
+  margin-right: 0.5rem;
+}
+.mt-1 {
+  margin-top: 0.25rem;
+}
+.mt-2 {
+  margin-top: 0.5rem;
+}
+.mb-0 {
+  margin-bottom: 0;
+}
+.mb-1 {
+  margin-bottom: 0.25rem;
+}
+.mb-2 {
+  margin-bottom: 0.5rem;
+}
+
+/* Gaps & Spacing */
+.gap-1 {
+  gap: 0.25rem;
+}
+.gap-1\.5 {
+  gap: 0.375rem;
+}
+.gap-2 {
+  gap: 0.5rem;
+}
+.gap-3 {
+  gap: 0.75rem;
+}
+.gap-4 {
+  gap: 1rem;
+}
+.gap-6 {
+  gap: 1.5rem;
+}
+.gap-x-3 {
+  column-gap: 0.75rem;
+}
+.gap-x-8 {
+  column-gap: 2rem;
+}
+.gap-y-1 {
+  row-gap: 0.25rem;
+}
+.gap-y-2 {
+  row-gap: 0.5rem;
+}
+.space-y-1 > * + * {
+  margin-top: 0.25rem;
+}
+.space-y-1\.5 > * + * {
+  margin-top: 0.375rem;
+}
+.space-y-2 > * + * {
+  margin-top: 0.5rem;
+}
+.space-y-3 > * + * {
+  margin-top: 0.75rem;
+}
+.space-y-4 > * + * {
+  margin-top: 1rem;
+}
+.space-y-6 > * + * {
+  margin-top: 1.5rem;
+}
+
+/* Padding */
+.p-0 {
+  padding: 0;
+}
+.p-0\.5 {
+  padding: 0.125rem;
+}
+.p-1 {
+  padding: 0.25rem;
+}
+.p-2 {
+  padding: 0.5rem;
+}
+.p-3 {
+  padding: 0.75rem;
+}
+.p-4 {
+  padding: 1rem;
+}
+.p-6 {
+  padding: 1.5rem;
+}
+.px-2 {
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+}
+.px-2\.5 {
+  padding-left: 0.625rem;
+  padding-right: 0.625rem;
+}
+.px-3 {
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+}
+.px-4 {
+  padding-left: 1rem;
+  padding-right: 1rem;
+}
+.px-6 {
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
+.px-8 {
+  padding-left: 2rem;
+  padding-right: 2rem;
+}
+.py-1 {
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
+.py-1\.5 {
+  padding-top: 0.375rem;
+  padding-bottom: 0.375rem;
+}
+.py-2 {
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+.py-3 {
+  padding-top: 0.75rem;
+  padding-bottom: 0.75rem;
+}
+.py-4 {
+  padding-top: 1rem;
+  padding-bottom: 1rem;
+}
+.py-5 {
+  padding-top: 1.25rem;
+  padding-bottom: 1.25rem;
+}
+.py-6 {
+  padding-top: 1.5rem;
+  padding-bottom: 1.5rem;
+}
+.pt-0 {
+  padding-top: 0;
+}
+.pt-3 {
+  padding-top: 0.75rem;
+}
+.pt-4 {
+  padding-top: 1rem;
+}
+.pt-6 {
+  padding-top: 1.5rem;
+}
+.pb-2 {
+  padding-bottom: 0.5rem;
+}
+.pb-3 {
+  padding-bottom: 0.75rem;
+}
+.pb-4 {
+  padding-bottom: 1rem;
+}
+.pb-6 {
+  padding-bottom: 1.5rem;
+}
+.pl-4 {
+  padding-left: 1rem;
+}
+.pr-2 {
+  padding-right: 0.5rem;
+}
+
+/* Colors */
+.bg-background {
+  background-color: var(--background);
+}
+.bg-card {
+  background-color: var(--card);
+}
+.bg-muted {
+  background-color: var(--muted);
+}
+.bg-muted\/50 {
+  background-color: color-mix(in srgb, var(--muted) 50%, transparent);
+}
+.bg-secondary {
+  background-color: var(--secondary);
+}
+.bg-primary {
+  background-color: var(--primary);
+}
+.bg-transparent {
+  background-color: transparent;
+}
+.bg-popover {
+  background-color: var(--popover);
+}
+.text-foreground {
+  color: var(--foreground);
+}
+.text-card-foreground {
+  color: var(--card-foreground);
+}
+.text-muted-foreground {
+  color: var(--muted-foreground);
+}
+.text-primary-foreground {
+  color: var(--primary-foreground);
+}
+.text-secondary-foreground {
+  color: var(--secondary-foreground);
+}
+.text-success {
+  color: var(--success);
+}
+.text-destructive {
+  color: var(--destructive);
+}
+.fill-muted-foreground {
+  fill: var(--muted-foreground);
+}
+
+/* Borders & Radius */
+.border {
+  border-width: 1px;
+}
+.border-b {
+  border-bottom-width: 1px;
+}
+.border-t {
+  border-top-width: 1px;
+}
+.border-input {
+  border-color: var(--input);
+}
+.border-border {
+  border-color: var(--border);
+}
+.rounded {
+  border-radius: 0.25rem;
+}
+.rounded-md {
+  border-radius: calc(var(--radius) - 2px);
+}
+.rounded-lg {
+  border-radius: var(--radius);
+}
+.rounded-xl {
+  border-radius: calc(var(--radius) + 4px);
+}
+.rounded-full {
+  border-radius: 9999px;
+}
+.rounded-\[2px\] {
+  border-radius: 2px;
+}
+
+/* Shadows */
+.shadow {
+  box-shadow:
+    0 1px 3px 0 rgb(0 0 0 / 0.08),
+    0 1px 2px -1px rgb(0 0 0 / 0.06);
+}
+.shadow-sm {
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+}
+.shadow-xs {
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04);
+}
+.shadow-md {
+  box-shadow:
+    0 4px 6px -1px rgb(0 0 0 / 0.1),
+    0 2px 4px -2px rgb(0 0 0 / 0.1);
+}
+.shadow-none {
+  box-shadow: none;
+}
+
+/* Typography */
+.text-xs {
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+.text-sm {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+.text-base {
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+.text-lg {
+  font-size: 1.125rem;
+  line-height: 1.75rem;
+}
+.text-xl {
+  font-size: 1.25rem;
+  line-height: 1.75rem;
+}
+.text-2xl {
+  font-size: 1.5rem;
+  line-height: 2rem;
+}
+.text-3xl {
+  font-size: 1.875rem;
+  line-height: 2.25rem;
+}
+.font-normal {
+  font-weight: 400;
+}
+.font-medium {
+  font-weight: 500;
+}
+.font-semibold {
+  font-weight: 600;
+}
+.font-bold {
+  font-weight: 700;
+}
+.font-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.tracking-tight {
+  letter-spacing: -0.025em;
+}
+.leading-none {
+  line-height: 1;
+}
+.text-left {
+  text-align: left;
+}
+.text-right {
+  text-align: right;
+}
+.text-center {
+  text-align: center;
+}
+.align-middle {
+  vertical-align: middle;
+}
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+.whitespace-nowrap {
+  white-space: nowrap;
+}
+.underline {
+  text-decoration: underline;
+}
+.decoration-dotted {
+  text-decoration-style: dotted;
+}
+.underline-offset-4 {
+  text-underline-offset: 4px;
+}
+.cursor-pointer {
+  cursor: pointer;
+}
+.cursor-help {
+  cursor: help;
+}
+.select-none {
+  user-select: none;
+}
+.opacity-50 {
+  opacity: 0.5;
+}
+
+.-z-10 {
+  z-index: -10;
+}
+.gap-0\.5 {
+  gap: 0.125rem;
+}
+.px-3\.5 {
+  padding-left: 0.875rem;
+  padding-right: 0.875rem;
+}
+.h-input-height {
+  height: var(--input-height);
+}
+.bg-input-bg {
+  background-color: var(--input-bg);
+}
+.text-foreground\/90 {
+  color: color-mix(in srgb, var(--foreground) 90%, transparent);
+}
+.hover\:text-foreground\/80:hover {
+  color: color-mix(in srgb, var(--foreground) 80%, transparent);
+}
+.hover\:bg-muted\/50:hover {
+  background-color: color-mix(in srgb, var(--muted) 50%, transparent);
+}
+.hover\:underline:hover {
+  text-decoration: underline;
+}
+.transition-colors {
+  transition:
+    color 150ms,
+    background-color 150ms,
+    border-color 150ms;
+}
+.transition-all {
+  transition: all 150ms;
+}
+.focus-visible\:outline-none:focus-visible {
+  outline: none;
+}
+.focus\:outline-none:focus {
+  outline: none;
+}
+.touch-manipulation {
+  touch-action: manipulation;
+}
+.touch-pan-x {
+  touch-action: pan-x;
+}
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flex-shrink-0 {
+  flex-shrink: 0;
+}
+.inset-x-0 {
+  left: 0;
+  right: 0;
+}
+.h-6 {
+  height: 1.5rem;
+}
+.opacity-0 {
+  opacity: 0;
+}
+.pointer-events-auto {
+  pointer-events: auto;
+}
+.scrollbar-hide {
+  scrollbar-width: none;
+}
+.left-0 {
+  left: 0;
+}
+.z-\[1\] {
+  z-index: 1;
+}
+.items-baseline {
+  align-items: baseline;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+ul[aria-label='Return breakdown'] {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* Table specifics */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  caption-side: bottom;
+}
+thead tr {
+  border-bottom: 1px solid var(--border);
+}
+tbody tr {
+  border-bottom: 1px solid var(--border);
+  transition: background-color 150ms;
+}
+tbody tr:last-child {
+  border-bottom: 0;
+}
+tbody tr:hover {
+  background-color: color-mix(in srgb, var(--muted) 40%, transparent);
+}
+tfoot {
+  border-top: 1px solid var(--border);
+  background-color: var(--muted);
+}
+tfoot tr:last-child {
+  border-bottom: 0;
+}
+th {
+  height: 2.5rem;
+  padding: 0 1.25rem;
+  text-align: left;
+  vertical-align: middle;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+td {
+  padding: 0.55rem 1.25rem;
+  vertical-align: middle;
+}
+th.text-right,
+td.text-right {
+  text-align: right;
+}
+
+/* AnimatedToggleGroup (role="group") polish */
+[role='group'] {
+  isolation: isolate;
+  height: var(--input-height);
+  padding: 3px;
+  gap: 2px;
+  background-color: var(--muted);
+  border-radius: 9999px;
+}
+[role='group'] button {
+  height: calc(var(--input-height) - 6px);
+  padding: 0 0.875rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--muted-foreground);
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+[role='group'] button[aria-pressed='true'] {
+  color: var(--foreground);
+}
+[role='group'] button[aria-pressed='true'] > div {
+  background-color: var(--background);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 1px 3px rgb(0 0 0 / 0.05);
+  border-radius: 9999px;
+}
+
+/* SelectTrigger polish */
+[role='combobox'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--input-height);
+  padding: 0 0.875rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--input);
+  background-color: var(--background);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+}
+[role='combobox'] > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
+/* Recharts / ChartContainer */
+[data-chart] {
+  display: flex;
+  justify-content: center;
+  font-size: 0.75rem;
+}
+[data-chart] .recharts-cartesian-axis-tick text {
+  fill: var(--muted-foreground);
+}
+[data-chart] .recharts-cartesian-grid line[stroke='#ccc'] {
+  stroke: var(--border);
+}
+.recharts-default-legend,
+.pt-3 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+}
+.stroke-border\/50 {
+  stroke: color-mix(in srgb, var(--border) 50%, transparent);
+}
+.fill-muted {
+  fill: var(--muted);
+}
+.outline-none {
+  outline: none;
+}
+.ring-offset-background {
+  --ring-offset: var(--background);
+}
+
+/* Smooth Wealthfolio Page shell spacing */
+#root > div {
+  min-height: 100vh;
+  background-color: #fafafa;
+  padding: 1.5rem 2.25rem 2rem;
+}
+#root > div > *:first-child {
+  margin-bottom: 1.25rem;
+  padding-bottom: 0.875rem;
+  border-bottom: 1px solid var(--border);
+  background-color: transparent;
+}
+#root h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  margin: 0;
+  line-height: 1.2;
+}
+#root h1 + p {
+  font-size: 0.875rem;
+  color: var(--muted-foreground);
+  margin: 0.25rem 0 0;
+}
+/* Ensure clean card spacing */
+.bg-card {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.03);
+}
+.space-y-6 > * + * {
+  margin-top: 1.25rem;
+}
+.p-6 {
+  padding: 1.25rem 1.5rem;
+}
+.pt-0 {
+  padding-top: 0;
+}
+.p-0 {
+  padding: 0;
+}
