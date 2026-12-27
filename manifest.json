@@ -4,6 +4,8 @@
   "version": "1.0.2",
   "description": "Splits each holding's gain into price, currency and income effects, and shows its contribution to portfolio return",
   "author": "kwaich",
+  "homepage": "https://github.com/kwaich/portfolio-insights#readme",
+  "repository": "https://github.com/kwaich/portfolio-insights",
   "main": "dist/addon.js",
   "sdkVersion": "3.9.0",
   "minWealthfolioVersion": "3.9.0",
@@ -19,7 +21,7 @@
         {
           "id": "portfolio-insights",
           "route": "portfolio-insights",
-          "label": "portfolio-insights",
+          "label": "Portfolio Insights",
           "icon": "squares-four",
           "order": 100
         }

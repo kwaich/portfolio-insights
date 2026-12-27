@@ -214,3 +214,24 @@ export function TableHead(props: ThHTMLAttributes<HTMLTableCellElement>) {
 export function TableCell(props: TdHTMLAttributes<HTMLTableCellElement>) {
   return <td {...props} />;
 }
+
+export function TooltipProvider({ children }: { children?: ReactNode }) {
+  return <>{children}</>;
+}
+
+export function Tooltip({ children }: { children?: ReactNode }) {
+  return <span data-testid="tooltip">{children}</span>;
+}
+
+export function TooltipTrigger({ asChild, children }: { asChild?: boolean; children?: ReactNode }) {
+  if (asChild && isValidElement(children)) return children;
+  return <button type="button">{children}</button>;
+}
+
+export function TooltipContent({ children, ...props }: DivProps) {
+  return (
+    <div role="tooltip" {...props}>
+      {children}
+    </div>
+  );
+}

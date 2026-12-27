@@ -27,6 +27,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
 } from '@wealthfolio/ui';
 import {
   Bar,
@@ -119,7 +123,8 @@ const pct = new Intl.NumberFormat(undefined, {
   signDisplay: 'exceptZero',
 });
 /** `n` is in percent (pp); `empty` when it can't be computed. */
-const fmtPct = (n: number | null | undefined, empty = 'n/a') => (n == null ? empty : pct.format(n / 100));
+const fmtPct = (n: number | null | undefined, empty = 'n/a') => (n == null ? empty : pct.format((Math.abs(n) < 0.005 ? 0 : n) / 100));
+const displayNum = (d: Decimal) => (d.toDecimalPlaces(2).isZero() ? 0 : d.toNumber());
 // Colour by the value as shown (2 dp), so a figure that rounds to zero stays uncoloured.
 const signClass = (d: Decimal) => {
   const r = d.toDecimalPlaces(2);
@@ -268,11 +273,15 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
 
   const rows = useMemo(() => {
     if (!data) return [];
-    const value = (l: LineResult) => (sort.key === 'name' ? nameOf(l) : (l[sort.key]?.toNumber() ?? 0));
+    const dir = sort.desc ? -1 : 1;
     return [...data.result.lines].sort((a, b) => {
-      const [x, y] = [value(a), value(b)];
-      const c = typeof x === 'string' ? x.localeCompare(y as string) : x - (y as number);
-      return sort.desc ? -c : c;
+      if (sort.key === 'name') return nameOf(a).localeCompare(nameOf(b)) * dir;
+      const x = a[sort.key];
+      const y = b[sort.key];
+      if (x == null && y == null) return 0;
+      if (x == null) return 1;
+      if (y == null) return -1;
+      return (x.toNumber() - y.toNumber()) * dir;
     });
   }, [data, nameOf, sort]);
 
@@ -378,9 +387,9 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               <Alert variant="warning">
                 <details>
                   <summary className="cursor-pointer">
-                    <AlertTitle className="inline">
+                    <span className="leading-none font-medium tracking-tight">
                       Missing prices ({gapLines.length} {gapLines.length === 1 ? 'holding' : 'holdings'})
-                    </AlertTitle>
+                    </span>
                   </summary>
                   <AlertDescription className="mt-2">
                     <ul className="space-y-2">
@@ -426,14 +435,16 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               <p className="text-muted-foreground text-sm">No holdings in this period.</p>
             ) : (
               <>
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-base">Contribution by holding (%)</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <ContributionChart lines={rows} nameOf={nameOf} />
-                  </CardContent>
-                </Card>
+                {data.result.total.contributionPp !== null && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Contribution by holding (%)</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <ContributionChart lines={rows} nameOf={nameOf} />
+                    </CardContent>
+                  </Card>
+                )}
 
                 <Card>
                   <CardHeader>
@@ -503,7 +514,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
 function ValueCells({ c, money, signed }: { c: Components; money: Intl.NumberFormat; signed: Intl.NumberFormat }) {
   const cell = (d: Decimal, f: Intl.NumberFormat, colored = false, pp?: Decimal | null) => (
     <TableCell className={`text-right tabular-nums ${colored ? signClass(d) : ''}`}>
-      {f.format(d.toNumber())}
+      {f.format(displayNum(d))}
       {pp !== undefined && <div className={`text-xs ${(pp && signClass(pp)) || 'text-foreground'}`}>{fmtPct(pp?.toNumber(), '–')}</div>}
     </TableCell>
   );
@@ -548,27 +559,40 @@ function Summary({
               ? 'Average portfolio value was negative during this period (for example, due to missing cash deposits), so contributions cannot be computed.'
               : 'No capital was invested during this period, so contributions cannot be computed.'}
         </p>
-        <div className="text-muted-foreground flex flex-wrap gap-x-8 gap-y-2 text-sm">
-          <span>
-            {start} → {end}
-          </span>
-          <span>
-            Total gain{' '}
-            <span className={`text-foreground font-medium ${signClass(total.gain)}`}>{signed.format(total.gain.toNumber())}</span>
-          </span>
-          <span
-            className="cursor-help underline decoration-dotted underline-offset-4"
-            title="Total gain ÷ average daily portfolio value. Money added mid-period only counts for the days it was invested, so this is what your money actually earned. Holdings' contributions add up to it."
-          >
-            Simple return on average capital <span className="text-foreground font-medium">{fmtPct(total.contributionPp?.toNumber())}</span>
-          </span>
-          <span
-            className="cursor-help underline decoration-dotted underline-offset-4"
-            title="Time-weighted return: daily returns compounded, so the timing and size of deposits and withdrawals have no effect. It differs from simple return when money moved in or out during the period."
-          >
-            Wealthfolio TWR <span className="text-foreground font-medium">{fmtPct(twr == null ? null : twr * 100)}</span>
-          </span>
-        </div>
+        <TooltipProvider>
+          <div className="text-muted-foreground flex flex-wrap gap-x-8 gap-y-2 text-sm">
+            <span>
+              {start} → {end}
+            </span>
+            <span>
+              Total gain{' '}
+              <span className={`text-foreground font-medium ${signClass(total.gain)}`}>{signed.format(displayNum(total.gain))}</span>
+            </span>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button type="button" className="cursor-help underline decoration-dotted underline-offset-4">
+                  Simple return on average capital{' '}
+                  <span className="text-foreground font-medium">{fmtPct(total.contributionPp?.toNumber())}</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs">
+                Total gain ÷ average daily portfolio value. Money added mid-period only counts for the days it was invested, so this is what
+                your money actually earned. Holdings&apos; contributions add up to it.
+              </TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button type="button" className="cursor-help underline decoration-dotted underline-offset-4">
+                  Wealthfolio TWR <span className="text-foreground font-medium">{fmtPct(twr == null ? null : twr * 100)}</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs">
+                Time-weighted return: daily returns compounded, so the timing and size of deposits and withdrawals have no effect. It
+                differs from simple return when money moved in or out during the period.
+              </TooltipContent>
+            </Tooltip>
+          </div>
+        </TooltipProvider>
       </CardContent>
     </Card>
   );

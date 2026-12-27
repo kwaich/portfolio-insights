@@ -13,13 +13,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -55,10 +55,28 @@ jobs:
         run: pnpm test:coverage
 
       - name: Build release bundle
-        run: pnpm bundle
+        run: |
+          pnpm bundle
+          node --input-type=module <<'EOF'
+          import { readFileSync } from 'node:fs';
+          import { hostProvidedDependencies } from './vite.config.ts';
+
+          const bundle = readFileSync('dist/addon.js', 'utf8');
+          const imports = [...bundle.matchAll(/\bfrom\s*["']([^"']+)["']/g)].map((m) => m[1]);
+          if (imports.length === 0) {
+            console.error('No external imports parsed from dist/addon.js');
+            process.exit(1);
+          }
+          const allowed = new Set(hostProvidedDependencies);
+          const unexpected = [...new Set(imports.filter((id) => !allowed.has(id)))];
+          if (unexpected.length > 0) {
+            console.error('Unexpected external imports in dist/addon.js:', unexpected);
+            process.exit(1);
+          }
+          EOF
 
       - name: Upload bundle to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*.zip
         env:

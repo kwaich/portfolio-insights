@@ -234,6 +234,8 @@ describe('AttributionPage', () => {
         'Average portfolio value was negative during this period (for example, due to missing cash deposits), so contributions cannot be computed.',
       ),
     ).toBeInTheDocument();
+    expect(screen.queryByTestId('bar-chart')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
   });
 
   it('restores saved prefs, supports CUSTOM range prompt and completion, and filters by account', async () => {
@@ -469,7 +471,9 @@ describe('AttributionPage', () => {
       deps.api.market.sync.mockResolvedValue(undefined);
     });
 
-    expect(await screen.findByText('Missing prices (1 holding)')).toBeInTheDocument();
+    const missingSummary = await screen.findByText('Missing prices (1 holding)');
+    expect(missingSummary.tagName).toBe('SPAN');
+    expect(missingSummary.closest('summary')?.querySelector('h5')).toBeNull();
 
     // 1. Re-sync succeeds but gap persists -> toast.warning
     await user.click(screen.getByRole('button', { name: 'Re-sync prices' }));
@@ -596,5 +600,101 @@ describe('AttributionPage', () => {
     expect(unlistenComplete).toHaveBeenCalledTimes(1);
     expect(unlistenError).toHaveBeenCalledTimes(1);
     expect(page.api.toast.error).not.toHaveBeenCalled();
+  });
+
+  it('pins null contribution rows to the bottom on asc/desc sort, normalizes negative-zero dust, and renders accessible Summary tooltips', async () => {
+    const user = userEvent.setup();
+    const zero = new Decimal(0);
+    const dust = new Decimal('-0.001');
+    const makeLine = (
+      id: string,
+      contributionPp: Decimal | null,
+      overrides?: Partial<{ startValue: Decimal; endValue: Decimal; gain: Decimal; fxPp: Decimal | null }>,
+    ) => ({
+      key: `asset:${id}`,
+      kind: 'asset' as const,
+      id,
+      currency: 'SGD',
+      gaps: [],
+      startValue: overrides?.startValue ?? new Decimal(100),
+      endValue: overrides?.endValue ?? new Decimal(100),
+      netFlows: zero,
+      income: zero,
+      priceEffect: zero,
+      fxEffect: zero,
+      gain: overrides?.gain ?? zero,
+      contributionPp,
+      pricePp: contributionPp,
+      fxPp: overrides?.fxPp ?? (contributionPp === null ? null : zero),
+      incomePp: contributionPp === null ? null : zero,
+      residual: zero,
+      reconciled: true,
+    });
+
+    vi.mocked(attributeModule.attribute).mockReturnValueOnce({
+      baseCurrency: 'SGD',
+      start: '2025-12-31',
+      end: '2026-03-20',
+      lines: [
+        makeLine('NULL_A', null, { startValue: dust, endValue: dust, gain: dust }),
+        makeLine('NEG', new Decimal(-2)),
+        makeLine('NULL_B', null),
+        makeLine('POS', new Decimal(5), { fxPp: dust }),
+      ],
+      total: {
+        startValue: new Decimal(200),
+        endValue: new Decimal(203),
+        netFlows: zero,
+        externalFlows: zero,
+        income: zero,
+        priceEffect: dust,
+        fxEffect: zero,
+        gain: dust,
+        contributionPp: new Decimal(3),
+        pricePp: new Decimal(3),
+        fxPp: dust,
+        incomePp: zero,
+        residual: zero,
+        reconciled: true,
+      },
+      averageCapital: new Decimal(200),
+      fxGaps: {},
+      warnings: [],
+    });
+
+    renderPage(seedStandardPortfolio);
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+    const getBodyNames = () =>
+      within(screen.getByRole('table').querySelector('tbody')!)
+        .getAllByRole('row')
+        .map((row) => row.querySelector('td')!.textContent?.trim());
+
+    // Descending: POS (5%), NEG (-2%), then both null rows at bottom.
+    expect(getBodyNames().slice(0, 2)).toEqual(['POS', 'NEG']);
+    expect(getBodyNames().slice(2).sort()).toEqual(['NULL_A', 'NULL_B']);
+
+    // Ascending: NEG (-2%), POS (5%), then both null rows STILL at bottom.
+    await user.click(screen.getByRole('button', { name: 'Contribution' }));
+    expect(getBodyNames().slice(0, 2)).toEqual(['NEG', 'POS']);
+    expect(getBodyNames().slice(2).sort()).toEqual(['NULL_A', 'NULL_B']);
+
+    // Negative-zero dust (-0.001) never renders as "-0.00" or "-0.00%".
+    const bodyText = screen.getByRole('table').querySelector('tbody')!.textContent ?? '';
+    expect(bodyText).not.toContain('-0.00');
+    expect(screen.getByText(/Currency moves contributed 0\.00% this period\./)).toBeInTheDocument();
+    const summaryGain = screen.getByText('Total gain', { selector: 'span' });
+    expect(summaryGain.textContent).toMatch(/SGD\s+0\.00/);
+    expect(summaryGain.textContent).not.toContain('-0.00');
+
+    // Summary uses focusable button triggers with role="tooltip" content instead of native title attributes.
+    const simpleBtn = screen.getByRole('button', { name: /Simple return on average capital/ });
+    const twrBtn = screen.getByRole('button', { name: /Wealthfolio TWR/ });
+    expect(simpleBtn).not.toHaveAttribute('title');
+    expect(twrBtn).not.toHaveAttribute('title');
+    const tooltips = screen.getAllByRole('tooltip');
+    expect(tooltips).toHaveLength(2);
+    expect(tooltips[0]).toHaveTextContent(/Total gain ÷ average daily portfolio value/);
+    expect(tooltips[1]).toHaveTextContent(/Time-weighted return/);
   });
 });
