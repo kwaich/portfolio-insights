@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Summary return breakdown strip showing `Price`, `FX`, and `Income` (amount in base currency and `%` contribution), toned by rounded display value
+- Accessible, keyboard-focusable FX move tooltips on foreign-currency holding and cash badges showing the period's exchange-rate move from the loaded `fxToBase` series
+
+### Changed
+
+- Holdings table mutes rounded-zero cells (`text-muted-foreground`), renders `–` (with an `sr-only` "Not applicable" label) for structurally non-applicable zero components (Price/Income on cash lines, FX on base-currency lines), and keeps the `Holding` column sticky on horizontal scroll
+- Contribution chart legend order now matches the bar stack (`Price`, `FX`, `Income`), row height is tightened to 26px, and the X-axis domain/ticks fit the stacked bar extents
+
 ## [1.1.0] - 2026-12-27
 
 ### Added
