@@ -10,16 +10,17 @@ import { AttributionPage } from './pages/attribution-page';
 // (Do NOT call createRoot yourself — the host manages the lifecycle.)
 let addonCtx: AddonContext | undefined;
 
+const errorText = (error: unknown) => (error instanceof Error && error.message ? error.message : 'An unexpected error occurred.');
+
 class PageErrorBoundary extends Component<{ children: ReactNode }, { errorMessage: string | null }> {
   state: { errorMessage: string | null } = { errorMessage: null };
 
   static getDerivedStateFromError(error: unknown) {
-    const message = error instanceof Error && error.message ? error.message : 'An unexpected error occurred.';
-    return { errorMessage: message };
+    return { errorMessage: errorText(error) };
   }
 
   componentDidCatch(error: unknown) {
-    addonCtx?.api.logger.error(`Render error in Portfolio Insights: ${error instanceof Error ? error.message : String(error)}`);
+    addonCtx?.api.logger.error(`Render error in Portfolio Insights: ${errorText(error)}`);
   }
 
   render() {

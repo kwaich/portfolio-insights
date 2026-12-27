@@ -58,7 +58,11 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 const isCashAsset = (id?: string | null) => !id || id.startsWith('$CASH');
-const toIso = (d: Date | string | undefined) => (d instanceof Date ? d.toISOString() : d ? String(d) : undefined);
+const toIso = (d: Date | string | undefined) => {
+  if (!d) return undefined;
+  const parsed = d instanceof Date ? d : new Date(d);
+  return Number.isNaN(parsed.getTime()) ? String(d) : parsed.toISOString();
+};
 
 interface LoadedInput {
   input: AttributionInput;
@@ -254,14 +258,15 @@ export async function resyncPrices(api: HostAPI, assetId: string, signal?: Abort
   if (signal?.aborted) throw makeAbortError();
   let settled = false;
   const unlisteners: UnlistenFn[] = [];
-  const cleanup = () => {
-    for (const u of unlisteners.splice(0)) {
-      try {
-        u();
-      } catch {
-        // Ignore listener teardown errors so remaining unlisteners and settlement still run.
-      }
+  const safeUnlisten = (u: UnlistenFn) => {
+    try {
+      u();
+    } catch {
+      // Ignore listener teardown errors so remaining unlisteners and settlement still run.
     }
+  };
+  const cleanup = () => {
+    for (const u of unlisteners.splice(0)) safeUnlisten(u);
   };
   await new Promise<void>((resolve, reject) => {
     const onAbort = () => finish(() => reject(makeAbortError()));
@@ -273,25 +278,23 @@ export async function resyncPrices(api: HostAPI, assetId: string, signal?: Abort
       cleanup();
       fn();
     };
-    const subscribe = (p: Promise<UnlistenFn>) =>
-      p.then((u) => {
-        if (settled) u();
-        else unlisteners.push(u);
-      });
+    const subscribe = (start: () => Promise<UnlistenFn>) =>
+      Promise.resolve()
+        .then(start)
+        .then((u) => {
+          if (settled) safeUnlisten(u);
+          else unlisteners.push(u);
+        });
     const timer = setTimeout(() => finish(() => reject(new Error('Wealthfolio did not finish the price sync in time'))), SYNC_TIMEOUT_MS);
     signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      Promise.all([
-        subscribe(api.events.portfolio.onUpdateComplete(() => finish(resolve))),
-        subscribe(api.events.portfolio.onUpdateError<unknown>((e) => finish(() => reject(new Error(String(e.payload)))))),
-      ])
-        .then(() => {
-          if (settled) return;
-          return api.market.sync([assetId], true);
-        })
-        .catch((e: unknown) => finish(() => reject(e)));
-    } catch (e) {
-      finish(() => reject(e));
-    }
+    Promise.all([
+      subscribe(() => api.events.portfolio.onUpdateComplete(() => finish(resolve))),
+      subscribe(() => api.events.portfolio.onUpdateError<unknown>((e) => finish(() => reject(new Error(String(e.payload)))))),
+    ])
+      .then(() => {
+        if (settled) return;
+        return api.market.sync([assetId], true);
+      })
+      .catch((e: unknown) => finish(() => reject(e)));
   });
 }

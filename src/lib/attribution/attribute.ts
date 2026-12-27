@@ -289,9 +289,12 @@ export function attribute(input: AttributionInput): AttributionResult {
     const ccy = a.currency;
     const add = (l: Line, ev: Omit<Ev, 'date' | 'ccy'> & { ccy?: string }) => l.events.push({ date: a.date, ccy, ...ev });
     const cash = (c = ccy) => getLine('cash', c, c);
-    const quote = a.assetId ? input.quotes[a.assetId] : undefined;
-    // Ignore empty quote entries so minor-unit quote currencies (e.g. GBp) don't distort trade-currency fallbacks.
-    const asset = a.assetId ? getLine('asset', a.assetId, quote && quote.points.length > 0 ? quote.currency : ccy) : undefined;
+    const getAsset = () => {
+      if (!a.assetId) return undefined;
+      const quote = input.quotes[a.assetId];
+      // Ignore empty quote entries so minor-unit quote currencies (e.g. GBp) don't distort trade-currency fallbacks.
+      return getLine('asset', a.assetId, quote && quote.points.length > 0 ? quote.currency : ccy);
+    };
     const q = num(a.quantity).abs().times(multiplier(a.assetId));
     const p = num(a.unitPrice).abs();
     const hasAmount = a.amount != null && a.amount !== '';
@@ -304,6 +307,7 @@ export function attribute(input: AttributionInput): AttributionResult {
     switch (a.type) {
       case 'BUY':
       case 'SELL': {
+        const asset = getAsset();
         if (!asset) return void warnings.push(`${a.type} on ${a.date} has no asset; skipped`);
         const sign = a.type === 'BUY' ? 1 : -1;
         const f = splitFactor(asset.id, a.date);
@@ -332,9 +336,10 @@ export function attribute(input: AttributionInput): AttributionResult {
           return;
         }
         // Reinvested income (DRIP / DIVIDEND_IN_KIND / STAKING_REWARD): retained on the holding, cash-neutral.
-        if (asset && q.gt(0) && isReinvestedIncome(a.type, subtype)) {
+        if (a.assetId && q.gt(0) && isReinvestedIncome(a.type, subtype)) {
+          const asset = getAsset()!;
           const f = splitFactor(asset.id, a.date);
-          const net = hasAmount ? amount : p.gt(0) ? q.times(p).minus(costs) : undefined;
+          const net = amount.gt(0) ? amount : p.gt(0) ? q.times(p).minus(costs) : undefined;
           add(asset, { dq: q.times(f), kind: 'income', amount: net });
           if (ccy === asset.currency) {
             if (p.gt(0)) asset.tradePrices.push({ date: a.date, value: p.div(f).toString() });
@@ -342,7 +347,8 @@ export function attribute(input: AttributionInput): AttributionResult {
           }
           return;
         }
-        if (a.type === 'DIVIDEND' && subtype === 'RETURN_OF_CAPITAL' && asset) {
+        if (a.type === 'DIVIDEND' && subtype === 'RETURN_OF_CAPITAL' && a.assetId) {
+          const asset = getAsset()!;
           const net = finalCash(q.times(p).minus(costs));
           add(asset, { dq: ZERO, kind: 'flow', amount: net.neg() });
           add(cash(), { dq: net, kind: 'flow', amount: net });
@@ -350,7 +356,8 @@ export function attribute(input: AttributionInput): AttributionResult {
         }
         const isCost = a.type === 'FEE' || a.type === 'TAX' || (a.type === 'INTEREST' && a.accountType === 'CREDIT_CARD');
         const net = isCost ? (amount.isZero() ? costs : amount).neg() : finalCash(q.times(p).minus(costs));
-        if (asset) {
+        if (a.assetId) {
+          const asset = getAsset()!;
           // Paid out of the holding into cash: income for the holding, an internal flow for cash.
           add(asset, { dq: ZERO, kind: 'income', amount: net });
           add(cash(), { dq: net, kind: 'flow', amount: net });
@@ -367,7 +374,8 @@ export function attribute(input: AttributionInput): AttributionResult {
         // to zero in `externalFlows`, while single-account views, excluded HOLDINGS counterparties, and
         // multi-day settlements need `external: true` to reconcile (`ActivityDetails` omits `sourceGroupId`).
         const sign = INBOUND.has(a.type) ? 1 : -1;
-        if (asset && !q.isZero()) {
+        if (a.assetId && !q.isZero()) {
+          const asset = getAsset()!;
           add(asset, { dq: q.times(splitFactor(asset.id, a.date)).times(sign), kind: 'flow', external: true });
           const fee = num(a.fee).abs();
           if (fee.gt(0)) {
@@ -383,7 +391,8 @@ export function attribute(input: AttributionInput): AttributionResult {
       case 'SPLIT':
         return;
       case 'ADJUSTMENT':
-        if (asset && isOptionClose(a.type, subtype, amount)) {
+        if (a.assetId && isOptionClose(a.type, subtype, amount)) {
+          const asset = getAsset()!;
           // Like Wealthfolio: the position (long or short) shrinks toward zero with no proceeds,
           // so the value lost at expiry/zero-cash exercise lands in the price effect.
           const held = sum(asset.events.map((e) => e.dq));

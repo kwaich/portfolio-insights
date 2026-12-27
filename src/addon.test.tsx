@@ -57,6 +57,7 @@ describe('addon entrypoint', () => {
       thrownError = new Error('');
       await user.click(screen.getByRole('button', { name: 'Try again' }));
       expect(screen.getByText('An unexpected error occurred.')).toBeInTheDocument();
+      expect(api.logger.error).toHaveBeenLastCalledWith('Render error in Portfolio Insights: An unexpected error occurred.');
 
       thrownError = null;
       await user.click(screen.getByRole('button', { name: 'Try again' }));

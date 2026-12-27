@@ -612,7 +612,7 @@ function ContributionChart({ lines, nameOf }: { lines: LineResult[]; nameOf: (l:
     <ChartContainer config={chartConfig} className="w-full" style={{ height: Math.max(160, data.length * 32 + 60) }}>
       <BarChart data={data} layout="vertical" stackOffset="sign" margin={{ left: 8, right: 16 }}>
         <CartesianGrid horizontal={false} strokeDasharray="3 3" />
-        <XAxis type="number" tickFormatter={(v: number) => `${v.toFixed(1)}%`} />
+        <XAxis type="number" tickFormatter={(v: number) => `${(Math.abs(v) < 0.05 ? 0 : v).toFixed(1)}%`} />
         <YAxis
           type="category"
           dataKey="name"

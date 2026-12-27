@@ -1079,6 +1079,43 @@ describe('P1 engine fixes', () => {
     expect(single.total.externalFlows.toNumber()).toBe(-500);
     expect(line(single, 'cash:SGD').endValue.toNumber()).toBe(500);
   });
+
+  it('does not let rank-0 SPLIT or ignored ADJUSTMENT poison currency on unquoted assets', () => {
+    const r = run({
+      activities: [
+        act({ date: D1, type: 'SPLIT', assetId: 'UNQ_EMPTY', amount: '2', currency: '' }),
+        act({ date: D1, type: 'BUY', assetId: 'UNQ_EMPTY', quantity: '5', unitPrice: '20', currency: 'USD' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OTHER', assetId: 'UNQ_DIFF', currency: 'SGD' }),
+        act({ date: D1, type: 'BUY', assetId: 'UNQ_DIFF', quantity: '2', unitPrice: '50', currency: 'USD' }),
+      ],
+      fxToBase: { USD: [{ date: D0, value: 1.35 }] },
+    });
+    expect(line(r, 'asset:UNQ_EMPTY').currency).toBe('USD');
+    expect(line(r, 'asset:UNQ_EMPTY').endValue.toNumber()).toBe(135); // 5 × 20 USD × 1.35
+    expect(line(r, 'asset:UNQ_DIFF').currency).toBe('USD');
+    expect(line(r, 'asset:UNQ_DIFF').endValue.toNumber()).toBe(135); // 2 × 50 USD × 1.35
+  });
+
+  it('falls back to unitPrice or market close for reinvested income when amount is "0"', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'STK1', quantity: '10', unitPrice: '100', currency: 'SGD' }),
+        act({ date: D1, type: 'DIVIDEND', subtype: 'DRIP', assetId: 'STK1', quantity: '2', unitPrice: '50', amount: '0', currency: 'SGD' }),
+        act({ date: D0, type: 'BUY', assetId: 'STK2', quantity: '10', unitPrice: '100', currency: 'SGD' }),
+        act({ date: D1, type: 'INTEREST', subtype: 'STAKING_REWARD', assetId: 'STK2', quantity: '1', amount: '0', currency: 'SGD' }),
+      ],
+      quotes: {
+        STK1: quotes('SGD', [D0, 100], [D1, 60]),
+        STK2: quotes('SGD', [D0, 100], [D1, 100]),
+      },
+    });
+    // STK1: income = 2 × 50 = 100; execution discount (120 - 100 = 20) plus mark-to-market drop (-400) = -380 price effect.
+    expect(line(r, 'asset:STK1').income.toNumber()).toBe(100);
+    expect(line(r, 'asset:STK1').priceEffect.toNumber()).toBe(-380);
+    // STK2: no unitPrice and amount="0" -> valued at market close (100 income, 0 price effect).
+    expect(line(r, 'asset:STK2').income.toNumber()).toBe(100);
+    expect(line(r, 'asset:STK2').priceEffect.toNumber()).toBe(0);
+  });
 });
 
 describe('seeded reconciliation invariants', () => {

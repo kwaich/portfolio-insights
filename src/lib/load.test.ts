@@ -640,4 +640,92 @@ describe('resyncPrices', () => {
     expect(unlistenSync).toHaveBeenCalledTimes(1);
     expect(api.market.sync).not.toHaveBeenCalled();
   });
+
+  it('ignores throws from late unlisteners after timeout and normalizes mixed ISO timestamps for same-instant ordering', async () => {
+    vi.useFakeTimers();
+    const { api, hostApi } = makeHostApi();
+    const lateThrowingUnlisten = vi.fn(() => {
+      throw new Error('late unlisten boom');
+    });
+    let resolveComplete!: (u: UnlistenFn) => void;
+    api.events.portfolio.onUpdateComplete.mockReturnValue(new Promise((r) => (resolveComplete = r)));
+    api.events.portfolio.onUpdateError.mockResolvedValue(() => {});
+
+    const p = resyncPrices(hostApi, 'AAPL');
+    const rej = expect(p).rejects.toThrow('Wealthfolio did not finish the price sync in time');
+    await vi.advanceTimersByTimeAsync(120_000);
+    await rej;
+    resolveComplete(lateThrowingUnlisten);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lateThrowingUnlisten).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+
+    // Mixed-format same-instant timestamps (.000Z vs Z) normalize to UTC ISO so OPTION_EXPIRY falls through to rank 4.
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [makeAccount({ id: 'a1' })],
+      activities: [
+        makeActivity({
+          accountId: 'a1',
+          date: '2026-01-06T00:00:00.000Z' as unknown as Date,
+          activityType: 'ADJUSTMENT',
+          subtype: 'OPTION_EXPIRY',
+          assetId: 'OPT',
+          quantity: '1',
+          currency: 'SGD',
+        }),
+        makeActivity({
+          accountId: 'a1',
+          date: '2026-01-06T00:00:00Z' as unknown as Date,
+          activityType: 'BUY',
+          assetId: 'OPT',
+          quantity: '1',
+          unitPrice: '5',
+          currency: 'SGD',
+        }),
+        makeActivity({
+          accountId: 'a1',
+          date: '2026-01-06T09:00:00-05:00' as unknown as Date, // 14:00:00Z
+          activityType: 'BUY',
+          assetId: 'EQ_OFF',
+          quantity: '1',
+          unitPrice: '10',
+          currency: 'SGD',
+        }),
+        makeActivity({
+          accountId: 'a1',
+          date: '2026-01-06T12:00:00Z' as unknown as Date, // 12:00:00Z
+          activityType: 'BUY',
+          assetId: 'EQ_OFF',
+          quantity: '1',
+          unitPrice: '10',
+          currency: 'SGD',
+        }),
+        makeActivity({
+          accountId: 'a1',
+          date: '2026-01-07' as unknown as Date,
+          createdAt: 'not-a-timestamp' as unknown as Date,
+          activityType: 'DEPOSIT',
+          assetId: '$CASH-SGD',
+          amount: '10',
+          currency: 'SGD',
+        }),
+      ],
+      multipliers: {},
+      profileErrors: {},
+    };
+    const loaded = await loadAttributionInput(hostApi, base, { start: '2026-01-05', end: '2026-01-10' }, async (id) =>
+      id === 'OPT'
+        ? [makeQuote({ assetId: 'OPT', timestamp: '2026-01-06T00:00:00Z', close: 5, currency: 'SGD' })]
+        : [makeQuote({ assetId: 'EQ_OFF', timestamp: '2026-01-06T00:00:00Z', close: 10, currency: 'SGD' })],
+    );
+    expect(loaded.input.activities[0].timestamp).toBe('2026-01-06T00:00:00.000Z');
+    expect(loaded.input.activities[1].timestamp).toBe('2026-01-06T00:00:00.000Z');
+    expect(loaded.input.activities[2].timestamp).toBe('2026-01-06T14:00:00.000Z');
+    expect(loaded.input.activities[4].createdAt).toBe('not-a-timestamp');
+    const res = attribute(loaded.input);
+    expect(res.lines.find((l) => l.key === 'asset:OPT')?.endValue.toNumber()).toBe(0);
+    expect(res.lines.find((l) => l.key === 'asset:OPT')?.gain.toNumber()).toBe(-5);
+  });
 });

@@ -124,7 +124,7 @@ describe('AttributionPage', () => {
     const ticks = screen.getByTestId('y-axis-ticks');
     expect(ticks).toHaveTextContent('Global Equity Index…');
     expect(ticks).toHaveTextContent('D05');
-    expect(screen.getByTestId('x-axis-sample')).toHaveTextContent('1.5%');
+    expect(screen.getByTestId('x-axis-sample')).toHaveTextContent('1.5% 0.0%');
     const tooltipContent = screen.getByTestId('chart-tooltip-content');
     expect(tooltipContent).toHaveTextContent('Price');
     expect(tooltipContent).toHaveTextContent('1.23%');
@@ -558,6 +558,11 @@ describe('AttributionPage', () => {
       Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
       fireEvent(document, new Event('visibilitychange'));
       expect(await screen.findByText('2025-12-31 → 2026-03-21')).toBeInTheDocument();
+
+      // Advance across the next Asia/Singapore midnight and fire window focus.
+      vi.setSystemTime(new Date('2026-03-21T17:00:00Z'));
+      fireEvent(window, new Event('focus'));
+      expect(await screen.findByText('2025-12-31 → 2026-03-22')).toBeInTheDocument();
     } finally {
       if (origVisibility) Object.defineProperty(document, 'visibilityState', origVisibility);
       else delete (document as { visibilityState?: string }).visibilityState;
