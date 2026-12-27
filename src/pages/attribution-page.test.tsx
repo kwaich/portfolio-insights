@@ -124,7 +124,7 @@ describe('AttributionPage', () => {
     const ticks = screen.getByTestId('y-axis-ticks');
     expect(ticks).toHaveTextContent('Global Equity Index…');
     expect(ticks).toHaveTextContent('D05');
-    expect(screen.getByTestId('x-axis-sample')).toHaveTextContent('1.5%');
+    expect(screen.getByTestId('x-axis-sample')).toHaveTextContent('1.5% 0.0%');
     const tooltipContent = screen.getByTestId('chart-tooltip-content');
     expect(tooltipContent).toHaveTextContent('Price');
     expect(tooltipContent).toHaveTextContent('1.23%');
@@ -160,6 +160,82 @@ describe('AttributionPage', () => {
     });
     expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
     expect(rejected.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('storage offline'));
+  });
+
+  it('sanitizes malformed prefs (non-object JSON, unknown period, invalid dates, inverted range) and deleted accounts', async () => {
+    // 1. Non-object JSON logs warning and falls back to defaults.
+    const arrayPrefs = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue('[]');
+    });
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(arrayPrefs.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('unexpected shape'));
+    arrayPrefs.unmount();
+
+    // 2. Unknown period, invalid dates, and deleted accountId fall back safely without crashing.
+    const badFields = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue(
+        JSON.stringify({ period: 'BOGUS', accountId: 'deleted-acct', from: 'not-a-date', to: '2026-99-99' }),
+      );
+    });
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(badFields.api.logger.warn).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Account')).toHaveValue('all');
+    badFields.unmount();
+
+    // 3. Saved inverted custom range drops `to` and prompts user to finish range.
+    const invertedSaved = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'CUSTOM', accountId: 'all', from: '2026-03-01', to: '2026-01-01' }));
+    });
+    expect(await screen.findByText('Pick a start and end date.')).toBeInTheDocument();
+    expect(screen.getByLabelText('From date')).toHaveValue('2026-03-01');
+    expect(screen.getByLabelText('To date')).toHaveValue('');
+    invertedSaved.unmount();
+
+    // 4. Selecting an inverted custom range in the UI displays an ordering error and does not fetch quotes.
+    const invertedUi = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'CUSTOM', accountId: 'all', from: '2026-03-01' }));
+    });
+    expect(await screen.findByText('Pick a start and end date.')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('To date'), { target: { value: '2026-02-01' } });
+    expect(await screen.findByText('End date must be on or after start date.')).toBeInTheDocument();
+    expect(invertedUi.api.quotes.getHistory).not.toHaveBeenCalled();
+    invertedUi.unmount();
+  });
+
+  it('explains negative average capital in Summary instead of zero-capital message', async () => {
+    renderPage((deps) => {
+      deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+      deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+      deps.api.activities.getAll.mockResolvedValue([
+        makeActivity({
+          accountId: 'a1',
+          date: new Date(2025, 11, 31),
+          activityType: 'BUY',
+          assetId: 'DROP',
+          assetSymbol: 'DRP',
+          quantity: '10',
+          unitPrice: '100',
+          currency: 'SGD',
+        }),
+      ]);
+      deps.api.quotes.getHistory.mockResolvedValue([
+        makeQuote({ assetId: 'DROP', timestamp: '2025-12-31T00:00:00Z', close: 100, currency: 'SGD' }),
+        makeQuote({ assetId: 'DROP', timestamp: '2026-01-01T00:00:00Z', close: 80, currency: 'SGD' }),
+        makeQuote({ assetId: 'DROP', timestamp: '2026-03-20T00:00:00Z', close: 85, currency: 'SGD' }),
+      ]);
+    });
+
+    expect(
+      await screen.findByText(
+        'Average portfolio value was negative during this period (for example, due to missing cash deposits), so contributions cannot be computed.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('bar-chart')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
   });
 
   it('restores saved prefs, supports CUSTOM range prompt and completion, and filters by account', async () => {
@@ -395,7 +471,9 @@ describe('AttributionPage', () => {
       deps.api.market.sync.mockResolvedValue(undefined);
     });
 
-    expect(await screen.findByText('Missing prices (1 holding)')).toBeInTheDocument();
+    const missingSummary = await screen.findByText('Missing prices (1 holding)');
+    expect(missingSummary.tagName).toBe('SPAN');
+    expect(missingSummary.closest('summary')?.querySelector('h5')).toBeNull();
 
     // 1. Re-sync succeeds but gap persists -> toast.warning
     await user.click(screen.getByRole('button', { name: 'Re-sync prices' }));
@@ -421,5 +499,214 @@ describe('AttributionPage', () => {
     await waitFor(() => {
       expect(api.toast.success).toHaveBeenCalledWith('GAPX: prices updated.');
     });
+  });
+
+  it('styles ContributionChart Y-axis ticks for dark mode', async () => {
+    renderPage(seedStandardPortfolio);
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    const texts = screen.getByTestId('y-axis-ticks').querySelectorAll('text');
+    expect(texts.length).toBeGreaterThan(0);
+    for (const el of texts) {
+      expect(el).toHaveClass('fill-muted-foreground');
+    }
+  });
+
+  it('prevents slow storage.get from overwriting user edits and persists deleted-account reset', async () => {
+    const user = userEvent.setup();
+    let resolveStorage!: (v: string | null) => void;
+    const slow = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockReturnValue(
+        new Promise((r) => {
+          resolveStorage = r;
+        }),
+      );
+    });
+
+    await user.click(screen.getByRole('radio', { name: '1M' }));
+    resolveStorage(JSON.stringify({ period: '1Y', accountId: 'a1' }));
+    expect(await screen.findByText('2026-02-20 → 2026-03-20')).toBeInTheDocument();
+    slow.unmount();
+
+    // Deleted account resets to 'all' and persists that reset on the next pref change.
+    const deleted = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountId: 'gone' }));
+    });
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Account')).toHaveValue('all');
+    await user.click(screen.getByRole('radio', { name: '1M' }));
+    expect(deleted.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountId":"all"'));
+    deleted.unmount();
+  });
+
+  it('refreshes today on window focus and respects settings.timezone', async () => {
+    renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD', timezone: 'Asia/Singapore' }));
+    });
+    expect(await screen.findByText('2025-12-31 → 2026-03-20')).toBeInTheDocument();
+
+    // 17:00Z is still 2026-03-20 in UTC, but 2026-03-21 01:00 in Asia/Singapore (UTC+8).
+    vi.setSystemTime(new Date('2026-03-20T17:00:00Z'));
+    const origVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    try {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      fireEvent(document, new Event('visibilitychange'));
+      expect(screen.getByText('2025-12-31 → 2026-03-20')).toBeInTheDocument();
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      fireEvent(document, new Event('visibilitychange'));
+      expect(await screen.findByText('2025-12-31 → 2026-03-21')).toBeInTheDocument();
+
+      // Advance across the next Asia/Singapore midnight and fire window focus.
+      vi.setSystemTime(new Date('2026-03-21T17:00:00Z'));
+      fireEvent(window, new Event('focus'));
+      expect(await screen.findByText('2025-12-31 → 2026-03-22')).toBeInTheDocument();
+    } finally {
+      if (origVisibility) Object.defineProperty(document, 'visibilityState', origVisibility);
+      else delete (document as { visibilityState?: string }).visibilityState;
+    }
+  });
+
+  it('aborts in-flight resyncPrices on unmount without showing an error toast', async () => {
+    const user = userEvent.setup();
+    const unlistenComplete = vi.fn();
+    const unlistenError = vi.fn();
+    const page = renderPage((deps) => {
+      deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+      deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+      deps.api.activities.getAll.mockResolvedValue([
+        makeActivity({
+          accountId: 'a1',
+          date: new Date(2025, 11, 31),
+          activityType: 'BUY',
+          assetId: 'GAP',
+          assetSymbol: 'GAPX',
+          quantity: '10',
+          unitPrice: '10',
+          currency: 'SGD',
+        }),
+      ]);
+      deps.api.quotes.getHistory.mockResolvedValue([
+        makeQuote({ assetId: 'GAP', timestamp: '2025-12-31T00:00:00Z', close: 10, currency: 'SGD' }),
+      ]);
+      deps.api.events.portfolio.onUpdateComplete.mockResolvedValue(unlistenComplete);
+      deps.api.events.portfolio.onUpdateError.mockResolvedValue(unlistenError);
+      deps.api.market.sync.mockResolvedValue(undefined);
+    });
+
+    expect(await screen.findByText('Missing prices (1 holding)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Re-sync prices' }));
+    await waitFor(() => expect(page.api.market.sync).toHaveBeenCalledTimes(1));
+
+    page.unmount();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(unlistenComplete).toHaveBeenCalledTimes(1);
+    expect(unlistenError).toHaveBeenCalledTimes(1);
+    expect(page.api.toast.error).not.toHaveBeenCalled();
+  });
+
+  it('pins null contribution rows to the bottom on asc/desc sort, normalizes negative-zero dust, and renders accessible Summary tooltips', async () => {
+    const user = userEvent.setup();
+    const zero = new Decimal(0);
+    const dust = new Decimal('-0.001');
+    const makeLine = (
+      id: string,
+      contributionPp: Decimal | null,
+      overrides?: Partial<{ startValue: Decimal; endValue: Decimal; gain: Decimal; fxPp: Decimal | null }>,
+    ) => ({
+      key: `asset:${id}`,
+      kind: 'asset' as const,
+      id,
+      currency: 'SGD',
+      gaps: [],
+      startValue: overrides?.startValue ?? new Decimal(100),
+      endValue: overrides?.endValue ?? new Decimal(100),
+      netFlows: zero,
+      income: zero,
+      priceEffect: zero,
+      fxEffect: zero,
+      gain: overrides?.gain ?? zero,
+      contributionPp,
+      pricePp: contributionPp,
+      fxPp: overrides?.fxPp ?? (contributionPp === null ? null : zero),
+      incomePp: contributionPp === null ? null : zero,
+      residual: zero,
+      reconciled: true,
+    });
+
+    vi.mocked(attributeModule.attribute).mockReturnValueOnce({
+      baseCurrency: 'SGD',
+      start: '2025-12-31',
+      end: '2026-03-20',
+      lines: [
+        makeLine('NULL_A', null, { startValue: dust, endValue: dust, gain: dust }),
+        makeLine('NEG', new Decimal(-2), { gain: new Decimal('-0.005'), fxPp: new Decimal('-0.005') }),
+        makeLine('NULL_B', null),
+        makeLine('POS', new Decimal(5), { fxPp: dust }),
+      ],
+      total: {
+        startValue: new Decimal(200),
+        endValue: new Decimal(203),
+        netFlows: zero,
+        externalFlows: zero,
+        income: zero,
+        priceEffect: dust,
+        fxEffect: zero,
+        gain: dust,
+        contributionPp: new Decimal(3),
+        pricePp: new Decimal(3),
+        fxPp: dust,
+        incomePp: zero,
+        residual: zero,
+        reconciled: true,
+      },
+      averageCapital: new Decimal(200),
+      fxGaps: {},
+      warnings: [],
+    });
+
+    renderPage(seedStandardPortfolio);
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+    const getBodyNames = () =>
+      within(screen.getByRole('table').querySelector('tbody')!)
+        .getAllByRole('row')
+        .map((row) => row.querySelector('td')!.textContent?.trim());
+
+    // Descending: POS (5%), NEG (-2%), then both null rows at bottom.
+    expect(getBodyNames().slice(0, 2)).toEqual(['POS', 'NEG']);
+    expect(getBodyNames().slice(2).sort()).toEqual(['NULL_A', 'NULL_B']);
+
+    // Ascending: NEG (-2%), POS (5%), then both null rows STILL at bottom.
+    await user.click(screen.getByRole('button', { name: 'Contribution' }));
+    expect(getBodyNames().slice(0, 2)).toEqual(['NEG', 'POS']);
+    expect(getBodyNames().slice(2).sort()).toEqual(['NULL_A', 'NULL_B']);
+
+    // Negative-zero dust (-0.001) never renders as "-0.00" or "-0.00%" in table (incl. tfoot), Summary, or chart tooltip; -0.005 still rounds to -0.01.
+    const tableText = screen.getByRole('table').textContent ?? '';
+    expect(tableText).not.toContain('-0.00');
+    expect(tableText).toContain('-0.01%');
+    expect(screen.getByText(/Currency moves contributed 0\.00% this period\./)).toBeInTheDocument();
+    const summaryGain = screen.getByText('Total gain', { selector: 'span' });
+    expect(summaryGain.textContent).toMatch(/0\.00/);
+    expect(summaryGain.textContent).not.toContain('-0.00');
+    const chartTooltip = screen.getByTestId('chart-tooltip-content');
+    expect(chartTooltip).toHaveTextContent('FX');
+    expect(chartTooltip).toHaveTextContent('0.00%');
+    expect(chartTooltip.textContent).not.toContain('-0.00');
+
+    // Summary uses focusable, left-aligned button triggers with role="tooltip" content instead of native title attributes.
+    const simpleBtn = screen.getByRole('button', { name: /Simple return on average capital/ });
+    const twrBtn = screen.getByRole('button', { name: /Wealthfolio TWR/ });
+    expect(simpleBtn).not.toHaveAttribute('title');
+    expect(twrBtn).not.toHaveAttribute('title');
+    expect(simpleBtn).toHaveClass('text-left');
+    expect(twrBtn).toHaveClass('text-left');
+    const tooltips = screen.getAllByRole('tooltip');
+    expect(tooltips).toHaveLength(2);
+    expect(tooltips[0]).toHaveTextContent(/Total gain ÷ average daily portfolio value/);
+    expect(tooltips[1]).toHaveTextContent(/Time-weighted return/);
   });
 });

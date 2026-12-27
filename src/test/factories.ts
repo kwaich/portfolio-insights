@@ -149,6 +149,7 @@ export function makeHostApi() {
       error: vi.fn<HostAPI['toast']['error']>(),
     },
     logger: {
+      error: vi.fn<HostAPI['logger']['error']>(),
       warn: vi.fn<HostAPI['logger']['warn']>(),
     },
     query: {

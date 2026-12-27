@@ -1,5 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AddonContext, AddonEnableFunction } from '@wealthfolio/addon-sdk';
+import { Alert, AlertDescription, AlertTitle, Button } from '@wealthfolio/ui';
+import { Component, type ReactNode } from 'react';
 import { AttributionPage } from './pages/attribution-page';
 
 // The host owns a single React root per addon and mounts the route `component`
@@ -8,16 +10,54 @@ import { AttributionPage } from './pages/attribution-page';
 // (Do NOT call createRoot yourself — the host manages the lifecycle.)
 let addonCtx: AddonContext | undefined;
 
+const errorText = (error: unknown) => (error instanceof Error && error.message ? error.message : 'An unexpected error occurred.');
+
+class PageErrorBoundary extends Component<{ children: ReactNode }, { errorMessage: string | null }> {
+  state: { errorMessage: string | null } = { errorMessage: null };
+
+  static getDerivedStateFromError(error: unknown) {
+    return { errorMessage: errorText(error) };
+  }
+
+  componentDidCatch(error: unknown) {
+    addonCtx?.api.logger.error(`Render error in Portfolio Insights: ${errorText(error)}`);
+  }
+
+  render() {
+    if (this.state.errorMessage) {
+      return (
+        <div className="p-6">
+          <Alert variant="destructive">
+            <AlertTitle>Something went wrong</AlertTitle>
+            <AlertDescription className="space-y-3">
+              <p>{this.state.errorMessage}</p>
+              <Button size="sm" variant="outline" onClick={() => this.setState({ errorMessage: null })}>
+                Try again
+              </Button>
+            </AlertDescription>
+          </Alert>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // Route component. The sidebar entry + route are declared in manifest.json
 // (`contributes.routes` + `contributes.links`), so the host renders navigation
 // without booting the addon; this component only runs when the route is first
 // visited. The QueryClientProvider reuses this addon's isolated cache across
 // route navigations; invalidations/refetches are bridged to the host.
-const AddonRoute = () => (
-  <QueryClientProvider client={addonCtx!.api.query.getClient() as QueryClient}>
-    <AttributionPage ctx={addonCtx!} />
-  </QueryClientProvider>
-);
+const AddonRoute = () => {
+  if (!addonCtx) return null;
+  return (
+    <QueryClientProvider client={addonCtx.api.query.getClient() as QueryClient}>
+      <PageErrorBoundary>
+        <AttributionPage ctx={addonCtx} />
+      </PageErrorBoundary>
+    </QueryClientProvider>
+  );
+};
 
 const enable: AddonEnableFunction = (ctx) => {
   addonCtx = ctx;

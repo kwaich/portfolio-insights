@@ -21,8 +21,9 @@ describe('date helpers', () => {
 });
 
 describe('fillDaily', () => {
-  it('returns null when there are no observations', () => {
+  it('returns null when there are no observations or no days', () => {
     expect(fillDaily([], daysBetween('2026-01-01', '2026-01-05'))).toBeNull();
+    expect(fillDaily([{ date: '2026-01-01', value: 10 }], [])).toBeNull();
   });
 
   it('sorts unsorted points, backfills before first observation, and ignores points after end', () => {

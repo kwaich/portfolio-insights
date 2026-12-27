@@ -5,7 +5,7 @@ export interface EngineActivity {
   date: string;
   /** BUY, SELL, SPLIT, DIVIDEND, INTEREST, DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT, FEE, TAX, CREDIT, ADJUSTMENT */
   type: string;
-  /** ADJUSTMENT with OPTION_EXPIRY closes `quantity` of an option at zero. */
+  /** Subtypes handled by the engine: OPTION_EXPIRY/OPTION_EXPIRE, zero-cash OPTION_EXERCISE/OPTION_ASSIGNMENT, DRIP, DIVIDEND_IN_KIND, STAKING_REWARD, RETURN_OF_CAPITAL, BONUS. */
   subtype?: string | null;
   /** Omit for pure cash activities. */
   assetId?: string | null;
@@ -19,7 +19,15 @@ export interface EngineActivity {
   currency: string;
   /** With fxRate, a BUY/SELL in a foreign currency settles in this currency at amount × fxRate. */
   accountCurrency?: string;
+  /** Account kind (e.g. CREDIT_CARD so liability interest is booked as a charge). */
+  accountType?: string;
+  /** Explicit external-flow flag (from metadata.flow.is_external); overrides CREDIT subtype default. */
+  isExternal?: boolean;
   fxRate?: string | null;
+  /** Optional tie-breakers for deterministic same-day activity ordering. */
+  timestamp?: string;
+  createdAt?: string;
+  id?: string;
 }
 
 export interface PricePoint {
@@ -57,7 +65,7 @@ export interface Components {
   priceEffect: Decimal;
   fxEffect: Decimal;
   gain: Decimal;
-  /** Percentage points of average capital; null when average capital is zero. */
+  /** Percentage points of average capital; null when average capital is zero or negative. */
   contributionPp: Decimal | null;
   pricePp: Decimal | null;
   fxPp: Decimal | null;

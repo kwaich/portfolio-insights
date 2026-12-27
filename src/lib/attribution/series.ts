@@ -24,7 +24,7 @@ export function daysBetween(start: string, end: string): string[] {
  */
 export function fillDaily(points: PricePoint[], days: string[]): { values: Decimal[]; gaps: Gap[] } | null {
   const sorted = [...points].sort((x, y) => x.date.localeCompare(y.date));
-  if (sorted.length === 0) return null;
+  if (sorted.length === 0 || days.length === 0) return null;
   const start = days[0];
   const end = days[days.length - 1];
 

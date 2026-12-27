@@ -27,6 +27,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
 } from '@wealthfolio/ui';
 import {
   Bar,
@@ -42,17 +46,24 @@ import {
   YAxis,
   type ChartConfig,
 } from '@wealthfolio/ui/chart';
-import { format, parseISO } from 'date-fns';
+import { format, isValid, parseISO } from 'date-fns';
 import type Decimal from 'decimal.js';
 import { AlertTriangle, ArrowDown, ArrowUp } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { attribute } from '../lib/attribution/attribute';
 import type { Components, LineResult } from '../lib/attribution/types';
-import { loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
-import { periodRange, type Period } from '../lib/period';
+import { calendarDay, loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
+import { isPeriod, periodRange, type Period } from '../lib/period';
 
 const PREFS_KEY = 'ui.prefs';
 const ALL = 'all';
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseDay(s?: string): Date | undefined {
+  if (!s || !ISO_DAY.test(s)) return undefined;
+  const d = parseISO(s);
+  return isValid(d) ? d : undefined;
+}
 
 interface Prefs {
   period: Period;
@@ -61,6 +72,21 @@ interface Prefs {
   to?: string;
 }
 const DEFAULT_PREFS: Prefs = { period: 'YTD', accountId: ALL };
+
+function parsePrefs(raw: string | null): { prefs: Prefs; warning?: string } {
+  if (!raw) return { prefs: DEFAULT_PREFS };
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { prefs: DEFAULT_PREFS, warning: 'Saved preferences had an unexpected shape; using defaults' };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const period = isPeriod(obj.period) ? obj.period : DEFAULT_PREFS.period;
+  const accountId = typeof obj.accountId === 'string' && obj.accountId.length > 0 ? obj.accountId : ALL;
+  const from = typeof obj.from === 'string' && parseDay(obj.from) ? obj.from : undefined;
+  const rawTo = typeof obj.to === 'string' && parseDay(obj.to) ? obj.to : undefined;
+  const to = from && rawTo && from > rawTo ? undefined : rawTo;
+  return { prefs: { period, accountId, from, to } };
+}
 
 const PERIODS: { value: Period; label: string }[] = [
   { value: '1M', label: '1M' },
@@ -96,46 +122,93 @@ const pct = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 2,
   signDisplay: 'exceptZero',
 });
+const clampZero = (n: number) => (Math.abs(n) < 0.005 ? 0 : n);
 /** `n` is in percent (pp); `empty` when it can't be computed. */
-const fmtPct = (n: number | null | undefined, empty = 'n/a') => (n == null ? empty : pct.format(n / 100));
+const fmtPct = (n: number | null | undefined, empty = 'n/a') => (n == null ? empty : pct.format(clampZero(n) / 100));
+const displayNum = (d: Decimal) => (d.toDecimalPlaces(2).isZero() ? 0 : d.toNumber());
 // Colour by the value as shown (2 dp), so a figure that rounds to zero stays uncoloured.
 const signClass = (d: Decimal) => {
   const r = d.toDecimalPlaces(2);
   return r.gt(0) ? 'text-success' : r.lt(0) ? 'text-destructive' : '';
 };
 
+function useCalendarToday(timeZone?: string): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const refresh = () => setNow(new Date());
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+  const dayKey = calendarDay(now, timeZone);
+  return useMemo(() => parseISO(dayKey), [dayKey]);
+}
+
 function usePrefs(ctx: AddonContext) {
   const [prefs, setPrefs] = useState<Prefs | null>(null);
+  const prefsRef = useRef<Prefs | null>(null);
+  const dirtyRef = useRef(false);
   useEffect(() => {
+    let cancelled = false;
     ctx.api.storage
       .get(PREFS_KEY)
-      .then((v) => setPrefs(v ? { ...DEFAULT_PREFS, ...(JSON.parse(v) as Partial<Prefs>) } : DEFAULT_PREFS))
+      .then((v) => {
+        if (cancelled || dirtyRef.current) return;
+        const { prefs: parsed, warning } = parsePrefs(v);
+        if (warning) ctx.api.logger.warn(warning);
+        prefsRef.current = parsed;
+        setPrefs(parsed);
+      })
       .catch((e) => {
+        if (cancelled || dirtyRef.current) return;
         ctx.api.logger.warn(`Could not read saved preferences: ${String(e)}`);
+        prefsRef.current = DEFAULT_PREFS;
         setPrefs(DEFAULT_PREFS);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [ctx]);
-  const update = (patch: Partial<Prefs>) => {
-    const next = { ...(prefs ?? DEFAULT_PREFS), ...patch };
-    setPrefs(next);
-    ctx.api.storage.set(PREFS_KEY, JSON.stringify(next)).catch((e) => ctx.api.logger.warn(`Could not save preferences: ${String(e)}`));
-  };
+  const update = useCallback(
+    (patch: Partial<Prefs>) => {
+      dirtyRef.current = true;
+      const next = { ...(prefsRef.current ?? DEFAULT_PREFS), ...patch };
+      prefsRef.current = next;
+      setPrefs(next);
+      ctx.api.storage.set(PREFS_KEY, JSON.stringify(next)).catch((e) => ctx.api.logger.warn(`Could not save preferences: ${String(e)}`));
+    },
+    [ctx],
+  );
   return [prefs, update] as const;
 }
 
 export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   const [prefs, updatePrefs] = usePrefs(ctx);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'contributionPp', desc: true });
-  const today = useMemo(() => new Date(), []);
 
   // Doesn't depend on the saved period or account, so it loads alongside them and survives period changes.
   const base = useQuery({ queryKey: ['portfolio-insights', 'base'], staleTime: 5 * 60_000, queryFn: () => loadBase(ctx.api) });
+  const today = useCalendarToday(base.data?.settings.timezone);
 
-  const accountId = prefs && prefs.accountId !== ALL ? prefs.accountId : undefined;
-  const custom = { from: prefs?.from ? parseISO(prefs.from) : undefined, to: prefs?.to ? parseISO(prefs.to) : undefined };
+  const savedAccountId = prefs?.accountId ?? ALL;
+  const effectiveAccountId =
+    savedAccountId !== ALL && base.data && !base.data.accounts.some((a) => a.id === savedAccountId) ? ALL : savedAccountId;
+  const savePrefs = (patch: Partial<Prefs>) =>
+    updatePrefs({ ...(effectiveAccountId !== savedAccountId ? { accountId: effectiveAccountId } : {}), ...patch });
+  const accountId = prefs && effectiveAccountId !== ALL ? effectiveAccountId : undefined;
+  const custom = { from: parseDay(prefs?.from), to: parseDay(prefs?.to) };
   const range = prefs ? periodRange(prefs.period, today, custom) : undefined;
 
-  const reportKey = ['portfolio-insights', 'attribution', accountId ?? ALL, range?.start ?? 'inception', range?.end];
+  const reportKey = useMemo(
+    () => ['portfolio-insights', 'attribution', accountId ?? ALL, range?.start ?? 'inception', range?.end] as const,
+    [accountId, range?.start, range?.end],
+  );
   const queryClient = useQueryClient();
   // Quote history doesn't depend on the period, so keep it across period changes. It sits under
   // the 'attribution' key so that a re-sync's invalidation marks it stale too.
@@ -155,16 +228,34 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     },
   });
 
+  const reportKeyRef = useRef<readonly unknown[]>(reportKey);
+  const namesRef = useRef<Record<string, string>>({});
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    reportKeyRef.current = reportKey;
+  }, [reportKey]);
+  useEffect(() => {
+    if (report.data?.names) namesRef.current = report.data.names;
+  }, [report.data]);
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   const loadError = base.error ?? report.error;
 
   const resync = useMutation({
-    mutationFn: (assetId: string) => resyncPrices(ctx.api, assetId),
-    onSuccess: async (_, assetId) => {
+    mutationFn: async (assetId: string) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      await resyncPrices(ctx.api, assetId, controller.signal);
+      return controller;
+    },
+    onSuccess: async (controller, assetId) => {
       // Resolves once active report queries have refetched, so the cache holds the new gaps.
       await queryClient.invalidateQueries({ queryKey: ['portfolio-insights', 'attribution'] });
-      const fresh = queryClient.getQueryData<typeof report.data>(reportKey);
+      if (controller.signal.aborted) return;
+      const fresh = queryClient.getQueryData<typeof report.data>(reportKeyRef.current);
       const line = fresh?.result.lines.find((l) => l.kind === 'asset' && l.id === assetId);
-      const name = fresh?.names[assetId] ?? assetId;
+      const name = fresh?.names[assetId] ?? namesRef.current[assetId] ?? assetId;
       if (line?.gaps.length) {
         const gaps = line.gaps.map((g) => `${g.from} to ${g.to}`).join(', ');
         ctx.api.toast.warning(`${name}: still no prices from ${gaps} after re-sync. The last known price is used.`);
@@ -172,7 +263,10 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
         ctx.api.toast.success(`${name}: prices updated.`);
       }
     },
-    onError: (e) => ctx.api.toast.error(`Price re-sync failed: ${e instanceof Error ? e.message : String(e)}`),
+    onError: (e) => {
+      if (e instanceof Error && e.name === 'AbortError') return;
+      ctx.api.toast.error(`Price re-sync failed: ${e instanceof Error ? e.message : String(e)}`);
+    },
   });
 
   const data = report.data;
@@ -180,11 +274,15 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
 
   const rows = useMemo(() => {
     if (!data) return [];
-    const value = (l: LineResult) => (sort.key === 'name' ? nameOf(l) : (l[sort.key]?.toNumber() ?? 0));
+    const dir = sort.desc ? -1 : 1;
     return [...data.result.lines].sort((a, b) => {
-      const [x, y] = [value(a), value(b)];
-      const c = typeof x === 'string' ? x.localeCompare(y as string) : x - (y as number);
-      return sort.desc ? -c : c;
+      if (sort.key === 'name') return nameOf(a).localeCompare(nameOf(b)) * dir;
+      const x = a[sort.key];
+      const y = b[sort.key];
+      if (x == null && y == null) return 0;
+      if (x == null) return 1;
+      if (y == null) return -1;
+      return (x.toNumber() - y.toNumber()) * dir;
     });
   }, [data, nameOf, sort]);
 
@@ -220,21 +318,21 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
             aria-label="Period"
             items={PERIODS}
             value={prefs?.period ?? null}
-            onValueChange={(period) => updatePrefs({ period })}
+            onValueChange={(period) => savePrefs({ period })}
             size="sm"
           />
           {prefs?.period === 'CUSTOM' && (
             <DatePickerWithRange
               date={custom}
               onDateChange={(r) =>
-                updatePrefs({
-                  from: r?.from ? format(r.from, 'yyyy-MM-dd') : undefined,
-                  to: r?.to ? format(r.to, 'yyyy-MM-dd') : undefined,
+                savePrefs({
+                  from: r?.from && isValid(r.from) ? format(r.from, 'yyyy-MM-dd') : undefined,
+                  to: r?.to && isValid(r.to) ? format(r.to, 'yyyy-MM-dd') : undefined,
                 })
               }
             />
           )}
-          <Select value={prefs?.accountId ?? ALL} onValueChange={(accountId) => updatePrefs({ accountId })}>
+          <Select value={effectiveAccountId} onValueChange={(accountId) => savePrefs({ accountId })}>
             <SelectTrigger className="w-[220px]" aria-label="Account">
               <SelectValue />
             </SelectTrigger>
@@ -249,7 +347,13 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
           </Select>
         </div>
 
-        {!range && prefs && <p className="text-muted-foreground text-sm">Pick a start and end date.</p>}
+        {!range && prefs && (
+          <p className="text-muted-foreground text-sm">
+            {prefs.period === 'CUSTOM' && custom.from && custom.to
+              ? 'End date must be on or after start date.'
+              : 'Pick a start and end date.'}
+          </p>
+        )}
         {(base.isLoading || report.isLoading) && <Skeleton className="h-96 w-full" />}
         {loadError && (
           <Alert variant="destructive">
@@ -284,9 +388,9 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               <Alert variant="warning">
                 <details>
                   <summary className="cursor-pointer">
-                    <AlertTitle className="inline">
+                    <span className="leading-none font-medium tracking-tight">
                       Missing prices ({gapLines.length} {gapLines.length === 1 ? 'holding' : 'holdings'})
-                    </AlertTitle>
+                    </span>
                   </summary>
                   <AlertDescription className="mt-2">
                     <ul className="space-y-2">
@@ -319,20 +423,29 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               </Alert>
             )}
 
-            <Summary total={data.result.total} twr={data.twr} signed={signed} start={data.input.start} end={data.input.end} />
+            <Summary
+              total={data.result.total}
+              averageCapital={data.result.averageCapital}
+              twr={data.twr}
+              signed={signed}
+              start={data.input.start}
+              end={data.input.end}
+            />
 
             {rows.length === 0 ? (
               <p className="text-muted-foreground text-sm">No holdings in this period.</p>
             ) : (
               <>
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-base">Contribution by holding (%)</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <ContributionChart lines={rows} nameOf={nameOf} />
-                  </CardContent>
-                </Card>
+                {data.result.total.contributionPp !== null && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Contribution by holding (%)</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <ContributionChart lines={rows} nameOf={nameOf} />
+                    </CardContent>
+                  </Card>
+                )}
 
                 <Card>
                   <CardHeader>
@@ -402,7 +515,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
 function ValueCells({ c, money, signed }: { c: Components; money: Intl.NumberFormat; signed: Intl.NumberFormat }) {
   const cell = (d: Decimal, f: Intl.NumberFormat, colored = false, pp?: Decimal | null) => (
     <TableCell className={`text-right tabular-nums ${colored ? signClass(d) : ''}`}>
-      {f.format(d.toNumber())}
+      {f.format(displayNum(d))}
       {pp !== undefined && <div className={`text-xs ${(pp && signClass(pp)) || 'text-foreground'}`}>{fmtPct(pp?.toNumber(), '–')}</div>}
     </TableCell>
   );
@@ -424,12 +537,14 @@ function ValueCells({ c, money, signed }: { c: Components; money: Intl.NumberFor
 
 function Summary({
   total,
+  averageCapital,
   twr,
   signed,
   start,
   end,
 }: {
   total: Components;
+  averageCapital: Decimal;
   twr: number | null;
   signed: Intl.NumberFormat;
   start: string;
@@ -441,29 +556,44 @@ function Summary({
         <p className="text-lg">
           {total.fxPp
             ? `Currency moves contributed ${fmtPct(total.fxPp.toNumber())} this period.`
-            : 'No capital was invested during this period, so contributions cannot be computed.'}
+            : averageCapital.lt(0)
+              ? 'Average portfolio value was negative during this period (for example, due to missing cash deposits), so contributions cannot be computed.'
+              : 'No capital was invested during this period, so contributions cannot be computed.'}
         </p>
-        <div className="text-muted-foreground flex flex-wrap gap-x-8 gap-y-2 text-sm">
-          <span>
-            {start} → {end}
-          </span>
-          <span>
-            Total gain{' '}
-            <span className={`text-foreground font-medium ${signClass(total.gain)}`}>{signed.format(total.gain.toNumber())}</span>
-          </span>
-          <span
-            className="cursor-help underline decoration-dotted underline-offset-4"
-            title="Total gain ÷ average daily portfolio value. Money added mid-period only counts for the days it was invested, so this is what your money actually earned. Holdings' contributions add up to it."
-          >
-            Simple return on average capital <span className="text-foreground font-medium">{fmtPct(total.contributionPp?.toNumber())}</span>
-          </span>
-          <span
-            className="cursor-help underline decoration-dotted underline-offset-4"
-            title="Time-weighted return: daily returns compounded, so the timing and size of deposits and withdrawals have no effect. It differs from simple return when money moved in or out during the period."
-          >
-            Wealthfolio TWR <span className="text-foreground font-medium">{fmtPct(twr == null ? null : twr * 100)}</span>
-          </span>
-        </div>
+        <TooltipProvider>
+          <div className="text-muted-foreground flex flex-wrap gap-x-8 gap-y-2 text-sm">
+            <span>
+              {start} → {end}
+            </span>
+            <span>
+              Total gain{' '}
+              <span className={`text-foreground font-medium ${signClass(total.gain)}`}>{signed.format(displayNum(total.gain))}</span>
+            </span>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button type="button" className="cursor-help text-left underline decoration-dotted underline-offset-4">
+                  Simple return on average capital{' '}
+                  <span className="text-foreground font-medium">{fmtPct(total.contributionPp?.toNumber())}</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs">
+                Total gain ÷ average daily portfolio value. Money added mid-period only counts for the days it was invested, so this is what
+                your money actually earned. Holdings&apos; contributions add up to it.
+              </TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button type="button" className="cursor-help text-left underline decoration-dotted underline-offset-4">
+                  Wealthfolio TWR <span className="text-foreground font-medium">{fmtPct(twr == null ? null : twr * 100)}</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs">
+                Time-weighted return: daily returns compounded, so the timing and size of deposits and withdrawals have no effect. It
+                differs from simple return when money moved in or out during the period.
+              </TooltipContent>
+            </Tooltip>
+          </div>
+        </TooltipProvider>
       </CardContent>
     </Card>
   );
@@ -482,7 +612,7 @@ function ContributionChart({ lines, nameOf }: { lines: LineResult[]; nameOf: (l:
     <ChartContainer config={chartConfig} className="w-full" style={{ height: Math.max(160, data.length * 32 + 60) }}>
       <BarChart data={data} layout="vertical" stackOffset="sign" margin={{ left: 8, right: 16 }}>
         <CartesianGrid horizontal={false} strokeDasharray="3 3" />
-        <XAxis type="number" tickFormatter={(v: number) => `${v.toFixed(1)}%`} />
+        <XAxis type="number" tickFormatter={(v: number) => `${(Math.abs(v) < 0.05 ? 0 : v).toFixed(1)}%`} />
         <YAxis
           type="category"
           dataKey="name"
@@ -491,7 +621,7 @@ function ContributionChart({ lines, nameOf }: { lines: LineResult[]; nameOf: (l:
           axisLine={false}
           // A plain <text> instead of recharts' default tick, which wraps long labels onto two lines.
           tick={({ x, y, payload }: { x: number | string; y: number | string; payload: { value: string } }) => (
-            <text x={x} y={y} dy={4} textAnchor="end" fontSize={12}>
+            <text x={x} y={y} dy={4} textAnchor="end" fontSize={12} className="fill-muted-foreground">
               <title>{payload.value}</title>
               {payload.value.length > 20 ? `${payload.value.slice(0, 19)}…` : payload.value}
             </text>
@@ -504,7 +634,7 @@ function ContributionChart({ lines, nameOf }: { lines: LineResult[]; nameOf: (l:
               formatter={(v, name) => (
                 <div className="flex w-full justify-between gap-4">
                   <span className="text-muted-foreground">{chartConfig[name as keyof typeof chartConfig]?.label ?? name}</span>
-                  <span className="font-mono tabular-nums">{Number(v).toFixed(2)}%</span>
+                  <span className="font-mono tabular-nums">{clampZero(Number(v)).toFixed(2)}%</span>
                 </div>
               )}
             />

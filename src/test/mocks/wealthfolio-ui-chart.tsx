@@ -41,7 +41,11 @@ export function BarChart({
 }
 
 export function XAxis({ tickFormatter }: { type?: string; tickFormatter?: (v: number) => string }) {
-  return tickFormatter ? <span data-testid="x-axis-sample">{tickFormatter(1.5)}</span> : null;
+  return tickFormatter ? (
+    <span data-testid="x-axis-sample">
+      {tickFormatter(1.5)} {tickFormatter(-0.01)}
+    </span>
+  ) : null;
 }
 
 export function YAxis({
@@ -75,6 +79,7 @@ export function ChartTooltipContent({ formatter }: { formatter?: (value: unknown
   return (
     <div data-testid="chart-tooltip-content">
       {formatter(1.234, 'price')}
+      {formatter(-0.001, 'fx')}
       {formatter(0.5, 'customKey')}
     </div>
   );

@@ -45,10 +45,13 @@ describe('addon contract invariants', () => {
     }
   });
 
-  it('points every sidebar link at a declared route and registers matching runtime routes', () => {
+  it('points every sidebar link at a declared route with a human-readable label and valid metadata URLs', () => {
+    expect(manifest.homepage).toMatch(/^https:\/\//);
+    expect(manifest.repository).toMatch(/^https:\/\//);
     const routeIds = new Set(manifest.contributes.routes.map((r) => r.id));
     for (const link of manifest.contributes.links.sidebar) {
       expect(routeIds.has(link.route), `sidebar link ${link.id} targets undeclared route ${link.route}`).toBe(true);
+      expect(link.label).toBe(manifest.name);
     }
 
     const { ctx, routes, disableCallbacks } = makeAddonContext();

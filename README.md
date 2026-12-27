@@ -23,9 +23,14 @@ pnpm test:watch
 # Build for production
 pnpm run build
 
-# Package addon
+# Build and package addon
 pnpm run bundle
+
+# Verify bundle externals, archive contents, and clean assets/
+pnpm run verify:bundle
 ```
+
+Development requires Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (matching the test and build toolchain) and `pnpm@9.15.9`.
 
 Wealthfolio 3.9 indexes private files below `assets/` and `dist/assets/` automatically. Use
 `ctx.assets.getBlob(path)` or `ctx.assets.getUrl(path)` to load them in the sandbox; no manifest
@@ -38,11 +43,11 @@ entry points, popups, direct network requests, and remote CSS imports are intent
 ## Features
 
 - **FX attribution:** each holding's gain is split, day by day, into a price effect, an FX effect and income (dividends and interest, converted at the payment-date rate). Holdings in your base currency have no FX effect. Foreign cash balances get an FX-only line.
-- **Contribution analysis:** each holding's gain is shown in percentage points of average daily portfolio value, and the contributions add up to the portfolio total. That total ("simple return on average capital") is shown next to Wealthfolio's own TWR.
+- **Contribution analysis:** each holding's gain is shown in percentage points of average daily portfolio value, and the contributions add up to the portfolio total. That total ("simple return on average capital") is shown next to Wealthfolio's own TWR. When average portfolio value is zero or negative, contributions cannot be computed (shown as `–` with an explanation and the chart omitted) instead of inverting signs.
 - **Reconciliation checks:** price + FX + income is checked against start value, end value and net flows for every holding and for the total. Any mismatch is shown on the page.
-- **Data handling:** cash, splits and fees are handled the way Wealthfolio's own engine handles them. A foreign-currency trade with an FX rate settles in the account's currency. Splits are detected whether or not the stored prices were already split-adjusted. Missing prices are forward-filled over weekends and holidays. Gaps longer than 5 days on days the holding was actually held are flagged, with a **Re-sync prices** button that asks Wealthfolio to re-download that holding's price history. Holdings sold during the period still show their realised gain. Money maths uses `decimal.js`.
-- **Page:** period selector (1M, 3M, YTD, 1Y, since inception, custom), account filter, a sortable table with a totals row (income, price and FX effects also shown as %), and a bar chart of contributions split into price, FX and income. The last period and account you chose are remembered.
-- **Permissions:** read access to accounts, settings (base currency), activities, asset profiles (option contract multipliers), quote history, historical exchange rates and performance. Market-data sync and portfolio-update events are used only by the Re-sync prices button. No network access: the addon never contacts the internet itself.
+- **Data handling:** cash, splits, fees, reinvested income (`DRIP`, `DIVIDEND_IN_KIND`, `STAKING_REWARD`), return of capital, option expiry/exercise/assignment, negative-proceeds sells, external credits, credit-card interest, and security transfer fees follow Wealthfolio's own engine, with deterministic same-day activity ordering and timezone-aware calendar dates (`settings.timezone`). A foreign-currency trade with a finite positive FX rate settles in the account's currency. Splits are detected whether or not the stored prices were already split-adjusted. Quote fetches and profile warnings are skipped for holdings closed before the selected period. Missing prices are forward-filled over weekends and holidays. Gaps longer than 5 days on days the holding was actually held are flagged, with a **Re-sync prices** button that asks Wealthfolio to re-download that holding's price history. Holdings sold during the period still show their realised gain. Money maths uses `decimal.js`.
+- **Page:** period selector (1M, 3M, YTD, 1Y, since inception, custom), account filter, a sortable table with a totals row (income, price and FX effects also shown as %, uncomputable contributions pinned to the bottom), accessible return tooltips, a dark-mode-aware stacked bar chart of contributions split into price, FX and income, automatic date refresh on window focus/visibility, and a sandbox-safe error boundary. The last period and account you chose are remembered.
+- **Permissions:** read access to accounts, settings (base currency and timezone), activities, asset profiles (option contract multipliers), quote history, historical exchange rates and performance. Market-data sync and portfolio-update events are used only by the Re-sync prices button. No network access: the addon never contacts the internet itself.
 
 Known limits: accounts that track holdings without transactions are excluded, because they have no trade history. FX rate gaps can't be detected, because Wealthfolio fills them in silently.
 
