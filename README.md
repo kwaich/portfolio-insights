@@ -53,7 +53,7 @@ Known limits: accounts that track holdings without transactions are excluded, be
 
 ## Screenshots
 
-<img width="1440" height="960" alt="image" src="https://github.com/user-attachments/assets/6fefc6c1-fa4d-4724-92be-1325b31ee0db" />
+<img width="1440" height="1590" alt="Portfolio Insights preview showing FX attribution summary, contribution stacked bar chart, and holdings table with sample data" src="docs/screenshot.png" />
 
 ## License
 
