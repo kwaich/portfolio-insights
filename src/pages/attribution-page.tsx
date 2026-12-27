@@ -582,9 +582,9 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                             );
                           })}
                         </TableBody>
-                        <TableFooter>
+                        <TableFooter className="bg-muted">
                           <TableRow className="font-semibold">
-                            <TableCell className="bg-card sticky left-0 z-[1]">Total</TableCell>
+                            <TableCell className="bg-muted sticky left-0 z-[1]">Total</TableCell>
                             <ValueCells c={data.result.total} money={amount} signed={signedAmount} />
                           </TableRow>
                         </TableFooter>
