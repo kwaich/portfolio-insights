@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import * as pageModule from './pages/attribution-page';
 import enable from './addon';
 import { makeAddonContext } from './test/factories';
+
+vi.mock('./pages/attribution-page', { spy: true });
 
 describe('addon entrypoint', () => {
   it('registers the route, mounts AttributionPage with the addon query client, and handles onDisable', async () => {
@@ -25,5 +29,34 @@ describe('addon entrypoint', () => {
 
     expect(disableCallbacks).toHaveLength(1);
     expect(() => disableCallbacks[0]()).not.toThrow();
+  });
+
+  it('catches render errors in PageErrorBoundary and recovers when clicking Try again', async () => {
+    const user = userEvent.setup();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { ctx, routes, disableCallbacks } = makeAddonContext();
+    const actual = await vi.importActual<typeof import('./pages/attribution-page')>('./pages/attribution-page');
+    let shouldThrow = true;
+    const pageSpy = vi.spyOn(pageModule, 'AttributionPage').mockImplementation((props) => {
+      if (shouldThrow) throw new Error('unexpected render failure');
+      return actual.AttributionPage(props);
+    });
+
+    try {
+      enable(ctx);
+      const Component = routes[0].component!;
+      render(<Component location={{ pathname: '/addons/portfolio-insights', search: '', hash: '', params: {} }} />);
+
+      expect(screen.getByText('Something went wrong')).toBeInTheDocument();
+      expect(screen.getByText('unexpected render failure')).toBeInTheDocument();
+
+      shouldThrow = false;
+      await user.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(await screen.findByRole('heading', { name: 'Portfolio Insights' })).toBeInTheDocument();
+    } finally {
+      pageSpy.mockRestore();
+      errorSpy.mockRestore();
+      disableCallbacks.forEach((cb) => cb());
+    }
   });
 });

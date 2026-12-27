@@ -42,17 +42,24 @@ import {
   YAxis,
   type ChartConfig,
 } from '@wealthfolio/ui/chart';
-import { format, parseISO } from 'date-fns';
+import { format, isValid, parseISO } from 'date-fns';
 import type Decimal from 'decimal.js';
 import { AlertTriangle, ArrowDown, ArrowUp } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { attribute } from '../lib/attribution/attribute';
 import type { Components, LineResult } from '../lib/attribution/types';
 import { loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
-import { periodRange, type Period } from '../lib/period';
+import { isPeriod, periodRange, type Period } from '../lib/period';
 
 const PREFS_KEY = 'ui.prefs';
 const ALL = 'all';
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseDay(s?: string): Date | undefined {
+  if (!s || !ISO_DAY.test(s)) return undefined;
+  const d = parseISO(s);
+  return isValid(d) ? d : undefined;
+}
 
 interface Prefs {
   period: Period;
@@ -61,6 +68,21 @@ interface Prefs {
   to?: string;
 }
 const DEFAULT_PREFS: Prefs = { period: 'YTD', accountId: ALL };
+
+function parsePrefs(raw: string | null): { prefs: Prefs; warning?: string } {
+  if (!raw) return { prefs: DEFAULT_PREFS };
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { prefs: DEFAULT_PREFS, warning: 'Saved preferences had an unexpected shape; using defaults' };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const period = isPeriod(obj.period) ? obj.period : DEFAULT_PREFS.period;
+  const accountId = typeof obj.accountId === 'string' && obj.accountId.length > 0 ? obj.accountId : ALL;
+  const from = typeof obj.from === 'string' && parseDay(obj.from) ? obj.from : undefined;
+  const rawTo = typeof obj.to === 'string' && parseDay(obj.to) ? obj.to : undefined;
+  const to = from && rawTo && from > rawTo ? undefined : rawTo;
+  return { prefs: { period, accountId, from, to } };
+}
 
 const PERIODS: { value: Period; label: string }[] = [
   { value: '1M', label: '1M' },
@@ -109,7 +131,11 @@ function usePrefs(ctx: AddonContext) {
   useEffect(() => {
     ctx.api.storage
       .get(PREFS_KEY)
-      .then((v) => setPrefs(v ? { ...DEFAULT_PREFS, ...(JSON.parse(v) as Partial<Prefs>) } : DEFAULT_PREFS))
+      .then((v) => {
+        const { prefs: parsed, warning } = parsePrefs(v);
+        if (warning) ctx.api.logger.warn(warning);
+        setPrefs(parsed);
+      })
       .catch((e) => {
         ctx.api.logger.warn(`Could not read saved preferences: ${String(e)}`);
         setPrefs(DEFAULT_PREFS);
@@ -131,8 +157,11 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   // Doesn't depend on the saved period or account, so it loads alongside them and survives period changes.
   const base = useQuery({ queryKey: ['portfolio-insights', 'base'], staleTime: 5 * 60_000, queryFn: () => loadBase(ctx.api) });
 
-  const accountId = prefs && prefs.accountId !== ALL ? prefs.accountId : undefined;
-  const custom = { from: prefs?.from ? parseISO(prefs.from) : undefined, to: prefs?.to ? parseISO(prefs.to) : undefined };
+  const savedAccountId = prefs?.accountId ?? ALL;
+  const effectiveAccountId =
+    savedAccountId !== ALL && base.data && !base.data.accounts.some((a) => a.id === savedAccountId) ? ALL : savedAccountId;
+  const accountId = prefs && effectiveAccountId !== ALL ? effectiveAccountId : undefined;
+  const custom = { from: parseDay(prefs?.from), to: parseDay(prefs?.to) };
   const range = prefs ? periodRange(prefs.period, today, custom) : undefined;
 
   const reportKey = ['portfolio-insights', 'attribution', accountId ?? ALL, range?.start ?? 'inception', range?.end];
@@ -234,7 +263,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               }
             />
           )}
-          <Select value={prefs?.accountId ?? ALL} onValueChange={(accountId) => updatePrefs({ accountId })}>
+          <Select value={effectiveAccountId} onValueChange={(accountId) => updatePrefs({ accountId })}>
             <SelectTrigger className="w-[220px]" aria-label="Account">
               <SelectValue />
             </SelectTrigger>
@@ -249,7 +278,13 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
           </Select>
         </div>
 
-        {!range && prefs && <p className="text-muted-foreground text-sm">Pick a start and end date.</p>}
+        {!range && prefs && (
+          <p className="text-muted-foreground text-sm">
+            {prefs.period === 'CUSTOM' && custom.from && custom.to
+              ? 'End date must be on or after start date.'
+              : 'Pick a start and end date.'}
+          </p>
+        )}
         {(base.isLoading || report.isLoading) && <Skeleton className="h-96 w-full" />}
         {loadError && (
           <Alert variant="destructive">
@@ -319,7 +354,14 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               </Alert>
             )}
 
-            <Summary total={data.result.total} twr={data.twr} signed={signed} start={data.input.start} end={data.input.end} />
+            <Summary
+              total={data.result.total}
+              averageCapital={data.result.averageCapital}
+              twr={data.twr}
+              signed={signed}
+              start={data.input.start}
+              end={data.input.end}
+            />
 
             {rows.length === 0 ? (
               <p className="text-muted-foreground text-sm">No holdings in this period.</p>
@@ -424,12 +466,14 @@ function ValueCells({ c, money, signed }: { c: Components; money: Intl.NumberFor
 
 function Summary({
   total,
+  averageCapital,
   twr,
   signed,
   start,
   end,
 }: {
   total: Components;
+  averageCapital: Decimal;
   twr: number | null;
   signed: Intl.NumberFormat;
   start: string;
@@ -441,7 +485,9 @@ function Summary({
         <p className="text-lg">
           {total.fxPp
             ? `Currency moves contributed ${fmtPct(total.fxPp.toNumber())} this period.`
-            : 'No capital was invested during this period, so contributions cannot be computed.'}
+            : averageCapital.lt(0)
+              ? 'Average portfolio value was negative during this period (for example, due to missing cash deposits), so contributions cannot be computed.'
+              : 'No capital was invested during this period, so contributions cannot be computed.'}
         </p>
         <div className="text-muted-foreground flex flex-wrap gap-x-8 gap-y-2 text-sm">
           <span>

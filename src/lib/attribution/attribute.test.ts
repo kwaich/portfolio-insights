@@ -629,6 +629,251 @@ describe('missing data, FX gaps, and boundary conditions', () => {
     expect(Object.keys(r.fxGaps)).toEqual(['USD']);
     expect(r.fxGaps.USD).toEqual([{ from: '2026-01-01', to: '2026-01-15', days: 14 }]);
   });
+
+  it('throws on an inverted date range (start > end)', () => {
+    expect(() =>
+      attribute({
+        baseCurrency: 'SGD',
+        start: D2,
+        end: D0,
+        activities: [],
+        quotes: {},
+        fxToBase: {},
+      }),
+    ).toThrow(`Invalid date range: start (${D2}) is after end (${D0})`);
+  });
+
+  it('returns null contribution percentages when average capital is negative (no sign inversion)', () => {
+    const r = run({
+      end: D2,
+      activities: [
+        // Unfunded BUY (no DEPOSIT) that drops on D1 gives negative start-of-day capital on D2.
+        act({ date: D0, type: 'BUY', assetId: 'X', quantity: '10', unitPrice: '100' }),
+      ],
+      quotes: { X: quotes('SGD', [D0, 100], [D1, 80], [D2, 90]) },
+    });
+    // Start-of-day capital: D1 = 0, D2 = -200 => averageCapital = -100.
+    expect(r.averageCapital.toNumber()).toBe(-100);
+    expect(r.total.contributionPp).toBeNull();
+    expect(r.total.pricePp).toBeNull();
+    expect(r.total.fxPp).toBeNull();
+    expect(r.total.incomePp).toBeNull();
+    expect(line(r, 'asset:X').contributionPp).toBeNull();
+  });
+});
+
+describe('Wealthfolio parity (P0 fixes)', () => {
+  it('settles foreign-currency BUY/SELL in a third accountCurrency and ignores non-positive fxRate', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '900', currency: 'EUR' }),
+        act({
+          date: D0,
+          type: 'BUY',
+          assetId: 'US',
+          quantity: '10',
+          unitPrice: '100',
+          amount: '1000',
+          currency: 'USD',
+          accountCurrency: 'EUR',
+          fxRate: '0.90',
+        }),
+        act({
+          date: D1,
+          type: 'SELL',
+          assetId: 'US',
+          quantity: '10',
+          unitPrice: '110',
+          amount: '1100',
+          currency: 'USD',
+          accountCurrency: 'EUR',
+          fxRate: '0.90',
+        }),
+      ],
+      quotes: { US: quotes('USD', [D0, 100], [D1, 110]) },
+      fxToBase: {
+        USD: [
+          { date: D0, value: 1.35 },
+          { date: D1, value: 1.35 },
+        ],
+        EUR: [
+          { date: D0, value: 1.5 },
+          { date: D1, value: 1.5 },
+        ],
+      },
+    });
+    expect(line(r, 'cash:EUR').endValue.toNumber()).toBe(1485); // (900 deposit − 900 buy + 990 sell) EUR × 1.5
+    expect(r.lines.find((l) => l.key === 'cash:USD')).toBeUndefined();
+
+    // fxRate '0' does not settle in accountCurrency or zero out the cash amount.
+    const zeroFx = run({
+      activities: [
+        act({
+          date: D0,
+          type: 'BUY',
+          assetId: 'US',
+          quantity: '1',
+          unitPrice: '100',
+          amount: '100',
+          currency: 'USD',
+          accountCurrency: 'EUR',
+          fxRate: '0',
+        }),
+      ],
+      quotes: { US: quotes('USD', [D0, 100], [D1, 100]) },
+      fxToBase: { USD: [{ date: D0, value: 1.35 }] },
+    });
+    expect(line(zeroFx, 'cash:USD').endValue.toNumber()).toBe(-135);
+    expect(zeroFx.lines.find((l) => l.key === 'cash:EUR')).toBeUndefined();
+  });
+
+  it('models DRIP, DIVIDEND_IN_KIND, and STAKING_REWARD as retained income (cash-neutral, adds units)', () => {
+    const r = run({
+      end: '2026-01-10',
+      activities: [
+        act({ date: '2026-01-04', type: 'BUY', assetId: 'EQ', quantity: '10', unitPrice: '10' }),
+        // Pre-start DRIP adds 1 share (scaled 2x by split on D2 => 2 shares) before opening valuation.
+        act({ date: D0, type: 'DIVIDEND', subtype: 'DRIP', assetId: 'EQ', quantity: '1', amount: '10' }),
+        // Mid-period dividend-in-kind with normalized casing/hyphens and no amount/unitPrice (valued at close).
+        act({ date: D1, type: 'DIVIDEND', subtype: 'dividend-in-kind', assetId: 'EQ', quantity: '2' }),
+        act({ date: D2, type: 'SPLIT', assetId: 'EQ', amount: '2' }),
+        // Post-split staking reward derived from unitPrice minus costs (no amount).
+        act({ date: '2026-01-08', type: 'INTEREST', subtype: 'STAKING_REWARD', assetId: 'SOL', quantity: '1', unitPrice: '20', fee: '1' }),
+      ],
+      quotes: {
+        // Post-split adjusted prices for EQ.
+        EQ: quotes('SGD', [D0, 5], [D1, 6], [D2, 6], ['2026-01-10', 7]),
+        SOL: quotes('SGD', ['2026-01-08', 20], ['2026-01-10', 22]),
+      },
+    });
+    const eq = line(r, 'asset:EQ');
+    // Start (D0): (10 + 1) × 2 × 5 = 110. End (Jan 10): (11 + 2) × 2 × 7 = 182.
+    expect(eq.startValue.toNumber()).toBe(110);
+    expect(eq.endValue.toNumber()).toBe(182);
+    expect(eq.income.toNumber()).toBe(24); // 4 post-split shares × 6 close on D1
+    expect(eq.netFlows.toNumber()).toBe(0);
+    // Staking reward: income = 19, execution/fee gap = +1 in priceEffect, price gain 20->22 = +2.
+    const sol = line(r, 'asset:SOL');
+    expect(sol.income.toNumber()).toBe(19);
+    expect(sol.endValue.toNumber()).toBe(22);
+    expect(sol.netFlows.toNumber()).toBe(0);
+    // No cash received for reinvested income (only initial BUY outflow of -100).
+    expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(-100);
+  });
+
+  it('uses DRIP unitPrice or derived amount/quantity as fallback tradePrices when quotes are absent', () => {
+    const r = run({
+      end: D2,
+      activities: [
+        act({ date: D0, type: 'DIVIDEND', subtype: 'DRIP', assetId: 'A', quantity: '2', unitPrice: '15' }),
+        act({ date: D0, type: 'INTEREST', subtype: 'STAKING_REWARD', assetId: 'B', quantity: '2', amount: '40' }),
+      ],
+    });
+    expect(line(r, 'asset:A').endValue.toNumber()).toBe(30);
+    expect(line(r, 'asset:B').endValue.toNumber()).toBe(40);
+    expect(r.warnings).toContain('No quotes for A; valued at its trade prices');
+    expect(r.warnings).toContain('No quotes for B; valued at its trade prices');
+  });
+
+  it('closes options on OPTION_EXPIRE and zero-cash OPTION_EXERCISE/OPTION_ASSIGNMENT, but warns on cash-settled exercises', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'C1', quantity: '1', unitPrice: '5' }),
+        act({ date: D0, type: 'BUY', assetId: 'C2', quantity: '1', unitPrice: '4' }),
+        act({ date: D0, type: 'SELL', assetId: 'P1', quantity: '1', unitPrice: '3' }),
+        act({ date: D0, type: 'BUY', assetId: 'C3', quantity: '1', unitPrice: '2' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXPIRE', assetId: 'C1', quantity: '1' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXERCISE', assetId: 'C2', quantity: '1', amount: '0' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_ASSIGNMENT', assetId: 'P1', quantity: '1' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXERCISE', assetId: 'C3', quantity: '1', amount: '50' }),
+      ],
+      quotes: {
+        C1: quotes('SGD', [D0, 5], [D1, 1]),
+        C2: quotes('SGD', [D0, 4], [D1, 1]),
+        P1: quotes('SGD', [D0, 3], [D1, 1]),
+        C3: quotes('SGD', [D0, 2], [D1, 2]),
+      },
+    });
+    expect(line(r, 'asset:C1').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:C2').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:P1').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:C3').endValue.toNumber()).toBe(2);
+    expect(r.warnings).toEqual(['Ignored 1 ADJUSTMENT activity']);
+  });
+
+  it('models DIVIDEND RETURN_OF_CAPITAL as capital returned offsetting ex-distribution drop', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000' }),
+        act({ date: D0, type: 'BUY', assetId: 'REIT', quantity: '100', unitPrice: '10' }),
+        act({ date: D1, type: 'DIVIDEND', subtype: 'RETURN_OF_CAPITAL', assetId: 'REIT', amount: '50' }),
+      ],
+      quotes: { REIT: quotes('SGD', [D0, 10], [D1, 9.5]) },
+    });
+    const reit = line(r, 'asset:REIT');
+    expect(reit.income.toNumber()).toBe(0);
+    expect(reit.netFlows.toNumber()).toBe(-50);
+    expect(reit.priceEffect.toNumber()).toBe(0);
+    expect(reit.gain.toNumber()).toBe(0);
+    expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(50);
+  });
+
+  it('books negative-proceeds SELL as a cash outflow when signed negative or proven negative', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'A', quantity: '1', unitPrice: '1' }),
+        act({ date: D0, type: 'BUY', assetId: 'B', quantity: '1', unitPrice: '100', currency: 'JPY' }),
+        act({ date: D0, type: 'BUY', assetId: 'C', quantity: '1', unitPrice: '10' }),
+        // Explicit negative amount: cash outflow of 2.
+        act({ date: D1, type: 'SELL', assetId: 'A', quantity: '1', unitPrice: '1', fee: '3', amount: '-2' }),
+        // Unsigned amount proven negative within 1 JPY minor unit: gross 100 - fee 250 = -150 (amount 150).
+        act({ date: D1, type: 'SELL', assetId: 'B', quantity: '1', unitPrice: '100', fee: '250', amount: '150', currency: 'JPY' }),
+        // Unsigned amount NOT proven negative (gross 10 - fee 1 = +9): keeps positive proceeds of 9.
+        act({ date: D1, type: 'SELL', assetId: 'C', quantity: '1', unitPrice: '10', fee: '1', amount: '9' }),
+      ],
+      quotes: {
+        A: quotes('SGD', [D0, 1], [D1, 1]),
+        B: quotes('JPY', [D0, 100], [D1, 100]),
+        C: quotes('SGD', [D0, 10], [D1, 10]),
+      },
+      fxToBase: { JPY: [{ date: D0, value: 0.01 }] },
+    });
+    expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(-11 - 2 + 9); // -4
+    expect(line(r, 'cash:JPY').endValue.toNumber()).toBe((-100 - 150) * 0.01); // -2.5
+    expect(line(r, 'asset:A').priceEffect.toNumber()).toBe(-3);
+    expect(line(r, 'asset:B').priceEffect.toNumber()).toBe(-2.5);
+  });
+
+  it('classifies external CREDIT as external flow and credit-card INTEREST as negative income', () => {
+    const r = run({
+      activities: [
+        act({ date: D1, type: 'CREDIT', subtype: 'BONUS', amount: '100' }),
+        act({ date: D1, type: 'CREDIT', subtype: 'REBATE', amount: '20', isExternal: true }),
+        act({ date: D1, type: 'CREDIT', subtype: 'BONUS', amount: '15', isExternal: false }),
+        act({ date: D1, type: 'INTEREST', amount: '12', accountType: 'CREDIT_CARD' }),
+        act({ date: D1, type: 'INTEREST', amount: '0', fee: '3', accountType: 'CREDIT_CARD' }),
+      ],
+    });
+    const cash = line(r, 'cash:SGD');
+    expect(r.total.externalFlows.toNumber()).toBe(120); // BONUS (100) + isExternal override (20)
+    expect(cash.income.toNumber()).toBe(0); // +15 internal credit - 12 - 3 CC interest
+    expect(cash.endValue.toNumber()).toBe(120);
+  });
+
+  it('books security transfer fees and routes zero-quantity transfers to cash', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'TRANSFER_IN', assetId: 'X', quantity: '10', fee: '5' }),
+        act({ date: D1, type: 'TRANSFER_OUT', assetId: 'X', quantity: '4', fee: '2' }),
+        act({ date: D1, type: 'TRANSFER_IN', assetId: 'X', quantity: '0', amount: '25' }),
+      ],
+      quotes: { X: quotes('SGD', [D0, 10], [D1, 10]) },
+    });
+    const x = line(r, 'asset:X');
+    expect(x.income.toNumber()).toBe(-2); // D1 transfer-out fee (D0 fee is pre-period)
+    expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(-5 - 2 + 25); // 18
+    expect(r.total.externalFlows.toNumber()).toBe(-40 + 25); // -15
+  });
 });
 
 describe('seeded reconciliation invariants', () => {

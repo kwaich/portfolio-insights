@@ -198,6 +198,106 @@ describe('loadAttributionInput', () => {
     expect(loaded.input.fxToBase.GBP).toHaveLength(300);
     expect(loaded.input.fxToBase.SGD).toBeUndefined();
   });
+
+  it('fetches FX rates for settlement accountCurrency only when fxRate is positive, and maps accountType and isExternal', async () => {
+    const { api, hostApi } = makeHostApi();
+    const activities = [
+      makeActivity({
+        accountId: 'eur-acct',
+        date: new Date(2026, 0, 5),
+        activityType: 'BUY',
+        assetId: 'US1',
+        currency: 'USD',
+        accountCurrency: 'EUR',
+        fxRate: '0.90',
+      }),
+      makeActivity({
+        accountId: 'cc-acct',
+        date: new Date(2026, 0, 5),
+        activityType: 'BUY',
+        assetId: 'US2',
+        currency: 'USD',
+        accountCurrency: 'GBP',
+        fxRate: '0',
+      }),
+      makeActivity({
+        accountId: 'cc-acct',
+        date: new Date(2026, 0, 5),
+        activityType: 'BUY',
+        assetId: 'US3',
+        currency: 'USD',
+        accountCurrency: 'AUD',
+        fxRate: null,
+      }),
+      makeActivity({
+        accountId: 'cc-acct',
+        date: new Date(2026, 0, 5),
+        activityType: 'CREDIT',
+        assetId: '$CASH-USD',
+        amount: '10',
+        currency: 'USD',
+        metadata: { flow: { is_external: true } },
+      }),
+      makeActivity({
+        accountId: 'eur-acct',
+        date: new Date(2026, 0, 5),
+        activityType: 'CREDIT',
+        assetId: '$CASH-USD',
+        amount: '5',
+        currency: 'USD',
+        metadata: { flow: { is_external: false } },
+      }),
+    ];
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [makeAccount({ id: 'eur-acct', accountType: 'SECURITIES' }), makeAccount({ id: 'cc-acct', accountType: 'CREDIT_CARD' })],
+      activities,
+      multipliers: {},
+      profileErrors: [],
+    };
+    const requestedCurrencies = new Set<string>();
+    api.exchangeRates.getRatesForDates.mockImplementation(async (pairs) => {
+      for (const p of pairs) requestedCurrencies.add(p.fromCurrency);
+      return pairs.map((p) => ({ ...p, rate: 1.5, error: null }));
+    });
+
+    const loaded = await loadAttributionInput(hostApi, base, { start: '2026-01-04', end: '2026-01-06' }, async () => []);
+
+    expect([...requestedCurrencies].sort()).toEqual(['EUR', 'USD']);
+    expect(loaded.input.activities[0]).toMatchObject({ accountType: 'SECURITIES', isExternal: undefined });
+    expect(loaded.input.activities[3]).toMatchObject({ accountType: 'CREDIT_CARD', isExternal: true });
+    expect(loaded.input.activities[4]).toMatchObject({ accountType: 'SECURITIES', isExternal: false });
+  });
+
+  it('resolves activity dates in settings.timezone, preserves date-only strings, and falls back on invalid timezone', async () => {
+    const { api, hostApi } = makeHostApi();
+    const activities = [
+      makeActivity({ accountId: 'a1', date: '2026-01-05' as unknown as Date, assetId: 'D1', currency: 'SGD' }),
+      makeActivity({ accountId: 'a1', date: '2026-01-01T01:00:00Z' as unknown as Date, assetId: 'D2', currency: 'SGD' }),
+    ];
+    const mkBase = (timezone?: string) => ({
+      settings: makeSettings({ baseCurrency: 'SGD', timezone }),
+      accounts: [makeAccount({ id: 'a1' })],
+      activities,
+      multipliers: {},
+      profileErrors: [],
+    });
+
+    const la = await loadAttributionInput(
+      hostApi,
+      mkBase('America/Los_Angeles'),
+      { start: '2025-12-30', end: '2026-01-10' },
+      async () => [],
+    );
+    expect(la.input.activities.map((a) => a.date)).toEqual(['2026-01-05', '2025-12-31']);
+
+    const sg = await loadAttributionInput(hostApi, mkBase('Asia/Singapore'), { start: '2025-12-30', end: '2026-01-10' }, async () => []);
+    expect(sg.input.activities.map((a) => a.date)).toEqual(['2026-01-05', '2026-01-01']);
+
+    const bad = await loadAttributionInput(hostApi, mkBase('Not/A_Zone'), { start: '2025-12-30', end: '2026-01-10' }, async () => []);
+    expect(bad.input.activities[0].date).toBe('2026-01-05');
+    expect(api.logger.warn).toHaveBeenCalledWith('Invalid timezone "Not/A_Zone"; falling back to local timezone');
+  });
 });
 
 describe('loadTwr', () => {

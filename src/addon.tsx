@@ -1,5 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AddonContext, AddonEnableFunction } from '@wealthfolio/addon-sdk';
+import { Alert, AlertDescription, AlertTitle, Button } from '@wealthfolio/ui';
+import { Component, type ReactNode } from 'react';
 import { AttributionPage } from './pages/attribution-page';
 
 // The host owns a single React root per addon and mounts the route `component`
@@ -8,6 +10,33 @@ import { AttributionPage } from './pages/attribution-page';
 // (Do NOT call createRoot yourself — the host manages the lifecycle.)
 let addonCtx: AddonContext | undefined;
 
+class PageErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="p-6">
+          <Alert variant="destructive">
+            <AlertTitle>Something went wrong</AlertTitle>
+            <AlertDescription className="space-y-3">
+              <p>{this.state.error.message}</p>
+              <Button size="sm" variant="outline" onClick={() => this.setState({ error: null })}>
+                Try again
+              </Button>
+            </AlertDescription>
+          </Alert>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // Route component. The sidebar entry + route are declared in manifest.json
 // (`contributes.routes` + `contributes.links`), so the host renders navigation
 // without booting the addon; this component only runs when the route is first
@@ -15,7 +44,9 @@ let addonCtx: AddonContext | undefined;
 // route navigations; invalidations/refetches are bridged to the host.
 const AddonRoute = () => (
   <QueryClientProvider client={addonCtx!.api.query.getClient() as QueryClient}>
-    <AttributionPage ctx={addonCtx!} />
+    <PageErrorBoundary>
+      <AttributionPage ctx={addonCtx!} />
+    </PageErrorBoundary>
   </QueryClientProvider>
 );
 

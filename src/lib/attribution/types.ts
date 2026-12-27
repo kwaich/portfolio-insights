@@ -19,6 +19,10 @@ export interface EngineActivity {
   currency: string;
   /** With fxRate, a BUY/SELL in a foreign currency settles in this currency at amount × fxRate. */
   accountCurrency?: string;
+  /** Account kind (e.g. CREDIT_CARD so liability interest is booked as a charge). */
+  accountType?: string;
+  /** Explicit external-flow flag (from metadata.flow.is_external); overrides CREDIT subtype default. */
+  isExternal?: boolean;
   fxRate?: string | null;
 }
 
@@ -57,7 +61,7 @@ export interface Components {
   priceEffect: Decimal;
   fxEffect: Decimal;
   gain: Decimal;
-  /** Percentage points of average capital; null when average capital is zero. */
+  /** Percentage points of average capital; null when average capital is zero or negative. */
   contributionPp: Decimal | null;
   pricePp: Decimal | null;
   fxPp: Decimal | null;

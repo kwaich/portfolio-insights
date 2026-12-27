@@ -162,6 +162,80 @@ describe('AttributionPage', () => {
     expect(rejected.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('storage offline'));
   });
 
+  it('sanitizes malformed prefs (non-object JSON, unknown period, invalid dates, inverted range) and deleted accounts', async () => {
+    // 1. Non-object JSON logs warning and falls back to defaults.
+    const arrayPrefs = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue('[]');
+    });
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(arrayPrefs.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('unexpected shape'));
+    arrayPrefs.unmount();
+
+    // 2. Unknown period, invalid dates, and deleted accountId fall back safely without crashing.
+    const badFields = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue(
+        JSON.stringify({ period: 'BOGUS', accountId: 'deleted-acct', from: 'not-a-date', to: '2026-99-99' }),
+      );
+    });
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(badFields.api.logger.warn).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Account')).toHaveValue('all');
+    badFields.unmount();
+
+    // 3. Saved inverted custom range drops `to` and prompts user to finish range.
+    const invertedSaved = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'CUSTOM', accountId: 'all', from: '2026-03-01', to: '2026-01-01' }));
+    });
+    expect(await screen.findByText('Pick a start and end date.')).toBeInTheDocument();
+    expect(screen.getByLabelText('From date')).toHaveValue('2026-03-01');
+    expect(screen.getByLabelText('To date')).toHaveValue('');
+    invertedSaved.unmount();
+
+    // 4. Selecting an inverted custom range in the UI displays an ordering error and does not fetch quotes.
+    const invertedUi = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'CUSTOM', accountId: 'all', from: '2026-03-01' }));
+    });
+    expect(await screen.findByText('Pick a start and end date.')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('To date'), { target: { value: '2026-02-01' } });
+    expect(await screen.findByText('End date must be on or after start date.')).toBeInTheDocument();
+    expect(invertedUi.api.quotes.getHistory).not.toHaveBeenCalled();
+    invertedUi.unmount();
+  });
+
+  it('explains negative average capital in Summary instead of zero-capital message', async () => {
+    renderPage((deps) => {
+      deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+      deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+      deps.api.activities.getAll.mockResolvedValue([
+        makeActivity({
+          accountId: 'a1',
+          date: new Date(2025, 11, 31),
+          activityType: 'BUY',
+          assetId: 'DROP',
+          assetSymbol: 'DRP',
+          quantity: '10',
+          unitPrice: '100',
+          currency: 'SGD',
+        }),
+      ]);
+      deps.api.quotes.getHistory.mockResolvedValue([
+        makeQuote({ assetId: 'DROP', timestamp: '2025-12-31T00:00:00Z', close: 100, currency: 'SGD' }),
+        makeQuote({ assetId: 'DROP', timestamp: '2026-01-01T00:00:00Z', close: 80, currency: 'SGD' }),
+        makeQuote({ assetId: 'DROP', timestamp: '2026-03-20T00:00:00Z', close: 85, currency: 'SGD' }),
+      ]);
+    });
+
+    expect(
+      await screen.findByText(
+        'Average portfolio value was negative during this period (for example, due to missing cash deposits), so contributions cannot be computed.',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('restores saved prefs, supports CUSTOM range prompt and completion, and filters by account', async () => {
     const user = userEvent.setup();
     const { api } = renderPage((deps) => {

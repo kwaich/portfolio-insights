@@ -1,15 +1,36 @@
 import type { Asset, HostAPI, Quote, UnlistenFn } from '@wealthfolio/addon-sdk';
 import { format } from 'date-fns';
+import { settlesInAccountCurrency } from './attribution/attribute';
 import { addDays, daysBetween } from './attribution/series';
 import type { AttributionInput, EngineActivity, PricePoint } from './attribution/types';
 
 const FX_CHUNK = 500;
 const SYNC_TIMEOUT_MS = 120_000;
 const MORNINGSTAR_ID = /^0P[0-9A-Z]{8}$/;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-// Activities carry a timestamp: take the user's local calendar day. Quote timestamps
-// are already exchange days, so take the date part as is.
-const localDay = (d: Date | string) => format(new Date(d), 'yyyy-MM-dd');
+// Activities carry a timestamp: take the calendar day in settings.timezone (matching Wealthfolio's
+// local_date), keeping date-only strings as is so negative UTC offsets don't shift them back a day.
+function makeDayFormatter(timeZone: string | undefined, warn: (msg: string) => void): (d: Date | string) => string {
+  let formatter: Intl.DateTimeFormat | undefined;
+  if (timeZone) {
+    try {
+      formatter = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    } catch {
+      warn(`Invalid timezone "${timeZone}"; falling back to local timezone`);
+    }
+  }
+  return (d) => {
+    if (typeof d === 'string' && ISO_DAY.test(d)) return d;
+    const date = d instanceof Date ? d : new Date(d);
+    if (formatter) {
+      const parts = formatter.formatToParts(date);
+      const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value;
+      return `${get('year')}-${get('month')}-${get('day')}`;
+    }
+    return format(date, 'yyyy-MM-dd');
+  };
+}
 const isCashAsset = (id?: string | null) => !id || id.startsWith('$CASH');
 
 interface LoadedInput {
@@ -66,24 +87,32 @@ export async function loadAttributionInput(
   const baseCurrency = settings.baseCurrency;
   const excluded = accounts.filter((a) => a.trackingMode === 'HOLDINGS' && (!opts.accountId || a.id === opts.accountId));
   const excludedIds = new Set(excluded.map((a) => a.id));
+  const accountById = new Map(accounts.map((a) => [a.id, a]));
   const accountIds = accounts.filter((a) => (!opts.accountId || a.id === opts.accountId) && !excludedIds.has(a.id)).map((a) => a.id);
 
+  const toDay = makeDayFormatter(settings.timezone, (msg) => api.logger.warn(msg));
   const activities: EngineActivity[] = rawActivities
     .filter((a) => !excludedIds.has(a.accountId) && (a.status == null || a.status === 'POSTED'))
-    .map((a) => ({
-      date: localDay(a.date),
-      type: a.activityType,
-      subtype: a.subtype,
-      assetId: isCashAsset(a.assetId) ? null : a.assetId,
-      quantity: a.quantity,
-      unitPrice: a.unitPrice,
-      amount: a.amount,
-      fee: a.fee,
-      tax: a.tax,
-      currency: a.currency,
-      accountCurrency: a.accountCurrency,
-      fxRate: a.fxRate,
-    }))
+    .map((a) => {
+      const flowMeta = a.metadata?.flow as { is_external?: unknown } | undefined;
+      const isExternal = typeof flowMeta?.is_external === 'boolean' ? flowMeta.is_external : undefined;
+      return {
+        date: toDay(a.date),
+        type: a.activityType,
+        subtype: a.subtype,
+        assetId: isCashAsset(a.assetId) ? null : a.assetId,
+        quantity: a.quantity,
+        unitPrice: a.unitPrice,
+        amount: a.amount,
+        fee: a.fee,
+        tax: a.tax,
+        currency: a.currency,
+        accountCurrency: a.accountCurrency,
+        accountType: accountById.get(a.accountId)?.accountType,
+        isExternal,
+        fxRate: a.fxRate,
+      };
+    })
     .filter((a) => a.date <= opts.end);
 
   const names: Record<string, string> = {};
@@ -115,7 +144,11 @@ export async function loadAttributionInput(
   };
 
   const assetIds = [...new Set(activities.flatMap((a) => (a.assetId ? [a.assetId] : [])))];
-  const activityCurrencies = new Set(activities.map((a) => a.currency));
+  const activityCurrencies = new Set<string>();
+  for (const a of activities) {
+    activityCurrencies.add(a.currency);
+    if (settlesInAccountCurrency(a) && a.accountCurrency) activityCurrencies.add(a.accountCurrency);
+  }
   const [histories] = await Promise.all([Promise.all(assetIds.map(getHistory)), fetchRates(new Set(activityCurrencies))]);
   const quotes: AttributionInput['quotes'] = {};
   assetIds.forEach((id, i) => {

@@ -30,6 +30,86 @@ interface Line {
 
 const INBOUND = new Set(['DEPOSIT', 'TRANSFER_IN']);
 
+const MINOR_UNIT_DIGITS: Record<string, number> = {
+  BIF: 0,
+  CLP: 0,
+  DJF: 0,
+  GNF: 0,
+  ISK: 0,
+  JPY: 0,
+  KMF: 0,
+  KRW: 0,
+  PYG: 0,
+  RWF: 0,
+  UGX: 0,
+  UYI: 0,
+  VND: 0,
+  VUV: 0,
+  XAF: 0,
+  XOF: 0,
+  XPF: 0,
+  BHD: 3,
+  IQD: 3,
+  JOD: 3,
+  KWD: 3,
+  LYD: 3,
+  OMR: 3,
+  TND: 3,
+  CLF: 4,
+  UYW: 4,
+  BTC: 8,
+  ETH: 8,
+  XRP: 8,
+  LTC: 8,
+  BCH: 8,
+  ADA: 8,
+  DOT: 8,
+  LINK: 8,
+  XLM: 8,
+  DOGE: 8,
+  UNI: 8,
+  SOL: 8,
+  AVAX: 8,
+  MATIC: 8,
+  ATOM: 8,
+  ALGO: 8,
+  VET: 8,
+  FIL: 8,
+  TRX: 8,
+  ETC: 8,
+  XMR: 8,
+  AAVE: 8,
+  MKR: 8,
+  COMP: 8,
+  SNX: 8,
+  YFI: 8,
+  SUSHI: 8,
+  CRV: 8,
+};
+
+const normSubtype = (s?: string | null) =>
+  s
+    ?.trim()
+    .replace(/[\s-]+/g, '_')
+    .toUpperCase() || undefined;
+
+const minorUnit = (ccy: string) => new Decimal(10).pow(-(MINOR_UNIT_DIGITS[ccy.toUpperCase()] ?? 2));
+
+/** True when a foreign-currency BUY/SELL settles in `accountCurrency` using a positive `fxRate`. */
+export function settlesInAccountCurrency(a: Pick<EngineActivity, 'type' | 'currency' | 'accountCurrency' | 'fxRate'>): boolean {
+  return (a.type === 'BUY' || a.type === 'SELL') && Boolean(a.accountCurrency) && a.accountCurrency !== a.currency && num(a.fxRate).gt(0);
+}
+
+// Mirrors Wealthfolio's `sell_is_proven_negative`: `q` is already scaled by the contract multiplier.
+function isProvenNegativeSell(q: Decimal, p: Decimal, costs: Decimal, absAmount: Decimal, ccy: string): boolean {
+  const gross = q.times(p);
+  if (gross.lte(0)) return false;
+  const expected = gross.minus(costs);
+  if (expected.gte(0)) return false;
+  const tol = Decimal.max(absAmount.times('1e-8'), minorUnit(ccy));
+  return expected.abs().minus(absAmount).abs().lte(tol);
+}
+
 /**
  * Daily price / FX / income attribution and contribution analysis.
  *
@@ -43,6 +123,7 @@ export function attribute(input: AttributionInput): AttributionResult {
   const { baseCurrency, start, end } = input;
   const days = daysBetween(start, end);
   const n = days.length;
+  if (n === 0) throw new Error(`Invalid date range: start (${start}) is after end (${end})`);
   const warnings: string[] = [];
   const activities = input.activities.filter((a) => a.date <= end);
 
@@ -91,8 +172,10 @@ export function attribute(input: AttributionInput): AttributionResult {
     const q = num(a.quantity).abs().times(multiplier(a.assetId));
     const p = num(a.unitPrice).abs();
     const hasAmount = a.amount != null && a.amount !== '';
-    const amount = num(a.amount).abs();
+    const rawAmount = num(a.amount);
+    const amount = rawAmount.abs();
     const costs = num(a.fee).plus(num(a.tax));
+    const subtype = normSubtype(a.subtype);
     const finalCash = (fallback: Decimal) => (hasAmount ? amount : fallback);
 
     switch (a.type) {
@@ -102,11 +185,14 @@ export function attribute(input: AttributionInput): AttributionResult {
         const sign = a.type === 'BUY' ? 1 : -1;
         const f = splitFactor(asset.id, a.date);
         let value = finalCash(sign > 0 ? q.times(p).plus(costs) : q.times(p).minus(costs));
+        if (a.type === 'SELL' && hasAmount && (rawAmount.lt(0) || isProvenNegativeSell(q, p, costs, amount, ccy))) {
+          value = amount.neg();
+        }
         let cashCcy = ccy;
-        // A foreign-currency trade with an fxRate settles in the account currency.
-        if (a.fxRate && a.accountCurrency && a.accountCurrency !== ccy) {
+        // A foreign-currency trade with a positive fxRate settles in the account currency.
+        if (settlesInAccountCurrency(a)) {
           value = value.times(num(a.fxRate));
-          cashCcy = a.accountCurrency;
+          cashCcy = a.accountCurrency!;
         }
         add(asset, { dq: q.times(f).times(sign), kind: 'flow', amount: value.times(sign), ccy: cashCcy });
         add(cash(cashCcy), { dq: value.times(-sign), kind: 'flow', amount: value.times(-sign), ccy: cashCcy });
@@ -118,7 +204,31 @@ export function attribute(input: AttributionInput): AttributionResult {
       case 'CREDIT':
       case 'FEE':
       case 'TAX': {
-        const isCost = a.type === 'FEE' || a.type === 'TAX';
+        if (a.type === 'CREDIT' && (a.isExternal ?? subtype === 'BONUS')) {
+          add(cash(), { dq: amount, kind: 'flow', amount, external: true });
+          return;
+        }
+        // Reinvested income (DRIP / DIVIDEND_IN_KIND / STAKING_REWARD): retained on the holding, cash-neutral.
+        if (
+          asset &&
+          q.gt(0) &&
+          ((a.type === 'DIVIDEND' && (subtype === 'DRIP' || subtype === 'DIVIDEND_IN_KIND')) ||
+            (a.type === 'INTEREST' && subtype === 'STAKING_REWARD'))
+        ) {
+          const f = splitFactor(asset.id, a.date);
+          const net = hasAmount ? amount : p.gt(0) ? q.times(p).minus(costs) : undefined;
+          add(asset, { dq: q.times(f), kind: 'income', amount: net });
+          if (p.gt(0)) asset.tradePrices.push({ date: a.date, value: p.div(f).toString() });
+          else if (net?.gt(0)) asset.tradePrices.push({ date: a.date, value: net.div(q.times(f)).toString() });
+          return;
+        }
+        if (a.type === 'DIVIDEND' && subtype === 'RETURN_OF_CAPITAL' && asset) {
+          const net = finalCash(q.times(p).minus(costs));
+          add(asset, { dq: ZERO, kind: 'flow', amount: net.neg() });
+          add(cash(), { dq: net, kind: 'flow', amount: net });
+          return;
+        }
+        const isCost = a.type === 'FEE' || a.type === 'TAX' || (a.type === 'INTEREST' && a.accountType === 'CREDIT_CARD');
         const net = isCost ? (amount.isZero() ? costs : amount).neg() : finalCash(q.times(p).minus(costs));
         if (asset) {
           // Paid out of the holding into cash: income for the holding, an internal flow for cash.
@@ -134,8 +244,13 @@ export function attribute(input: AttributionInput): AttributionResult {
       case 'TRANSFER_IN':
       case 'TRANSFER_OUT': {
         const sign = INBOUND.has(a.type) ? 1 : -1;
-        if (asset && a.quantity) {
+        if (asset && !q.isZero()) {
           add(asset, { dq: q.times(splitFactor(asset.id, a.date)).times(sign), kind: 'flow', external: true });
+          const fee = num(a.fee).abs();
+          if (fee.gt(0)) {
+            add(asset, { dq: ZERO, kind: 'income', amount: fee.neg() });
+            add(cash(), { dq: fee.neg(), kind: 'flow', amount: fee.neg() });
+          }
           return;
         }
         const value = amount.times(sign);
@@ -145,9 +260,14 @@ export function attribute(input: AttributionInput): AttributionResult {
       case 'SPLIT':
         return;
       case 'ADJUSTMENT':
-        if (a.subtype === 'OPTION_EXPIRY' && asset) {
+        if (
+          asset &&
+          (subtype === 'OPTION_EXPIRY' ||
+            subtype === 'OPTION_EXPIRE' ||
+            ((subtype === 'OPTION_EXERCISE' || subtype === 'OPTION_ASSIGNMENT') && amount.isZero()))
+        ) {
           // Like Wealthfolio: the position (long or short) shrinks toward zero with no proceeds,
-          // so the value lost at expiry lands in the price effect.
+          // so the value lost at expiry/zero-cash exercise lands in the price effect.
           const held = sum(asset.events.map((e) => e.dq));
           const expired = Decimal.min(a.quantity ? q.times(splitFactor(asset.id, a.date)) : held.abs(), held.abs());
           add(asset, { dq: expired.times(-held.s), kind: 'flow', amount: ZERO });
@@ -214,7 +334,7 @@ export function attribute(input: AttributionInput): AttributionResult {
       for (const ev of byDay.get(i) ?? []) {
         const atClose = ev.dq.times(P[i]).times(X[i]);
         const v = ev.amount ? ev.amount.times(fx(ev.ccy).values[i]) : atClose;
-        if (!ev.dq.isZero()) priceEffect = priceEffect.plus(atClose.minus(v));
+        if (ev.kind === 'flow' || !ev.dq.isZero()) priceEffect = priceEffect.plus(atClose.minus(v));
         if (ev.kind === 'flow') netFlows = netFlows.plus(v);
         else {
           income = income.plus(v);
@@ -257,7 +377,7 @@ export function attribute(input: AttributionInput): AttributionResult {
 
   // Average capital = mean start-of-day value over days start+1..end.
   const averageCapital = n > 1 ? sum(capital.slice(0, n - 1)).div(n - 1) : ZERO;
-  const pp = (x: Decimal) => (averageCapital.isZero() ? null : x.div(averageCapital).times(100));
+  const pp = (x: Decimal) => (averageCapital.lte(0) ? null : x.div(averageCapital).times(100));
   const withPp = <T extends { gain: Decimal; priceEffect: Decimal; fxEffect: Decimal; income: Decimal }>(c: T) => ({
     ...c,
     contributionPp: pp(c.gain),
