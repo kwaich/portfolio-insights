@@ -874,6 +874,94 @@ describe('Wealthfolio parity (P0 fixes)', () => {
     expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(-5 - 2 + 25); // 18
     expect(r.total.externalFlows.toNumber()).toBe(-40 + 25); // -15
   });
+
+  it('closes full option position on quantity "0" and warns when fee/tax is ignored on adjustment closure', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'C1', quantity: '2', unitPrice: '5' }),
+        act({ date: D0, type: 'BUY', assetId: 'C2', quantity: '1', unitPrice: '4' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXPIRE', assetId: 'C1', quantity: '0' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXERCISE', assetId: 'C2', quantity: '1', amount: '0', fee: '5' }),
+      ],
+      quotes: {
+        C1: quotes('SGD', [D0, 5], [D1, 1]),
+        C2: quotes('SGD', [D0, 4], [D1, 1]),
+      },
+    });
+    expect(line(r, 'asset:C1').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:C2').endValue.toNumber()).toBe(0);
+    expect(r.warnings).toEqual([`Ignored fee/tax on OPTION_EXERCISE adjustment for C2 on ${D1}`]);
+  });
+
+  it('ignores non-finite or unparseable fxRate without throwing or settling in accountCurrency', () => {
+    const r = run({
+      activities: [
+        act({
+          date: D0,
+          type: 'BUY',
+          assetId: 'US1',
+          quantity: '1',
+          unitPrice: '100',
+          amount: '100',
+          currency: 'USD',
+          accountCurrency: 'EUR',
+          fxRate: 'Infinity',
+        }),
+        act({
+          date: D0,
+          type: 'BUY',
+          assetId: 'US2',
+          quantity: '1',
+          unitPrice: '50',
+          amount: '50',
+          currency: 'USD',
+          accountCurrency: 'EUR',
+          fxRate: 'not-a-number',
+        }),
+      ],
+      quotes: {
+        US1: quotes('USD', [D0, 100], [D1, 100]),
+        US2: quotes('USD', [D0, 50], [D1, 50]),
+      },
+      fxToBase: { USD: [{ date: D0, value: 1.35 }] },
+    });
+    expect(line(r, 'cash:USD').endValue.toNumber()).toBe(-202.5); // -150 × 1.35
+    expect(r.lines.find((l) => l.key === 'cash:EUR')).toBeUndefined();
+  });
+
+  it('combines negative-proceeds SELL with cross-currency settlement and ignores gross <= 0 in proven-negative check', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'US', quantity: '1', unitPrice: '1', currency: 'USD' }),
+        act({ date: D0, type: 'BUY', assetId: 'Z', quantity: '1', unitPrice: '10', currency: 'SGD' }),
+        // USD SELL: gross 1 - fee 3 = -2 USD (proven negative), settled in EUR at fxRate 0.90 => -1.80 EUR outflow.
+        act({
+          date: D1,
+          type: 'SELL',
+          assetId: 'US',
+          quantity: '1',
+          unitPrice: '1',
+          fee: '3',
+          amount: '2',
+          currency: 'USD',
+          accountCurrency: 'EUR',
+          fxRate: '0.90',
+        }),
+        // SELL with unitPrice 0 => gross 0, cannot prove negative, keeps positive proceeds of 5.
+        act({ date: D1, type: 'SELL', assetId: 'Z', quantity: '1', unitPrice: '0', fee: '3', amount: '5', currency: 'SGD' }),
+      ],
+      quotes: {
+        US: quotes('USD', [D0, 1], [D1, 1]),
+        Z: quotes('SGD', [D0, 10], [D1, 10]),
+      },
+      fxToBase: {
+        USD: [{ date: D0, value: 1.35 }],
+        EUR: [{ date: D0, value: 1.5 }],
+      },
+    });
+    expect(line(r, 'cash:EUR').endValue.toNumber()).toBeCloseTo(-2.7, 10); // -1.80 EUR × 1.5
+    expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(-5); // -10 buy + 5 sell
+  });
 });
 
 describe('seeded reconciliation invariants', () => {

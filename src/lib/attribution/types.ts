@@ -5,7 +5,7 @@ export interface EngineActivity {
   date: string;
   /** BUY, SELL, SPLIT, DIVIDEND, INTEREST, DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT, FEE, TAX, CREDIT, ADJUSTMENT */
   type: string;
-  /** ADJUSTMENT with OPTION_EXPIRY closes `quantity` of an option at zero. */
+  /** Subtypes handled by the engine: OPTION_EXPIRY/OPTION_EXPIRE, zero-cash OPTION_EXERCISE/OPTION_ASSIGNMENT, DRIP, DIVIDEND_IN_KIND, STAKING_REWARD, RETURN_OF_CAPITAL, BONUS. */
   subtype?: string | null;
   /** Omit for pure cash activities. */
   assetId?: string | null;

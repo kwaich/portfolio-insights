@@ -95,9 +95,15 @@ const normSubtype = (s?: string | null) =>
 
 const minorUnit = (ccy: string) => new Decimal(10).pow(-(MINOR_UNIT_DIGITS[ccy.toUpperCase()] ?? 2));
 
-/** True when a foreign-currency BUY/SELL settles in `accountCurrency` using a positive `fxRate`. */
+/** True when a foreign-currency BUY/SELL settles in `accountCurrency` using a finite positive `fxRate`. */
 export function settlesInAccountCurrency(a: Pick<EngineActivity, 'type' | 'currency' | 'accountCurrency' | 'fxRate'>): boolean {
-  return (a.type === 'BUY' || a.type === 'SELL') && Boolean(a.accountCurrency) && a.accountCurrency !== a.currency && num(a.fxRate).gt(0);
+  if ((a.type !== 'BUY' && a.type !== 'SELL') || !a.accountCurrency || a.accountCurrency === a.currency || !a.fxRate) return false;
+  try {
+    const r = new Decimal(a.fxRate);
+    return r.isFinite() && r.gt(0);
+  } catch {
+    return false;
+  }
 }
 
 // Mirrors Wealthfolio's `sell_is_proven_negative`: `q` is already scaled by the contract multiplier.
@@ -269,7 +275,8 @@ export function attribute(input: AttributionInput): AttributionResult {
           // Like Wealthfolio: the position (long or short) shrinks toward zero with no proceeds,
           // so the value lost at expiry/zero-cash exercise lands in the price effect.
           const held = sum(asset.events.map((e) => e.dq));
-          const expired = Decimal.min(a.quantity ? q.times(splitFactor(asset.id, a.date)) : held.abs(), held.abs());
+          const expired = Decimal.min(!q.isZero() ? q.times(splitFactor(asset.id, a.date)) : held.abs(), held.abs());
+          if (costs.gt(0)) warnings.push(`Ignored fee/tax on ${subtype} adjustment for ${asset.id} on ${a.date}`);
           add(asset, { dq: expired.times(-held.s), kind: 'flow', amount: ZERO });
           return;
         }

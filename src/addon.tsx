@@ -10,22 +10,27 @@ import { AttributionPage } from './pages/attribution-page';
 // (Do NOT call createRoot yourself — the host manages the lifecycle.)
 let addonCtx: AddonContext | undefined;
 
-class PageErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
-  state: { error: Error | null } = { error: null };
+class PageErrorBoundary extends Component<{ children: ReactNode }, { errorMessage: string | null }> {
+  state: { errorMessage: string | null } = { errorMessage: null };
 
-  static getDerivedStateFromError(error: Error) {
-    return { error };
+  static getDerivedStateFromError(error: unknown) {
+    const message = error instanceof Error && error.message ? error.message : 'An unexpected error occurred.';
+    return { errorMessage: message };
+  }
+
+  componentDidCatch(error: unknown) {
+    addonCtx?.api.logger.error(`Render error in Portfolio Insights: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   render() {
-    if (this.state.error) {
+    if (this.state.errorMessage) {
       return (
         <div className="p-6">
           <Alert variant="destructive">
             <AlertTitle>Something went wrong</AlertTitle>
             <AlertDescription className="space-y-3">
-              <p>{this.state.error.message}</p>
-              <Button size="sm" variant="outline" onClick={() => this.setState({ error: null })}>
+              <p>{this.state.errorMessage}</p>
+              <Button size="sm" variant="outline" onClick={() => this.setState({ errorMessage: null })}>
                 Try again
               </Button>
             </AlertDescription>

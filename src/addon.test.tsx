@@ -31,14 +31,14 @@ describe('addon entrypoint', () => {
     expect(() => disableCallbacks[0]()).not.toThrow();
   });
 
-  it('catches render errors in PageErrorBoundary and recovers when clicking Try again', async () => {
+  it('catches render errors in PageErrorBoundary, logs them, handles empty messages, and recovers on Try again', async () => {
     const user = userEvent.setup();
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { ctx, routes, disableCallbacks } = makeAddonContext();
+    const { ctx, api, routes, disableCallbacks } = makeAddonContext();
     const actual = await vi.importActual<typeof import('./pages/attribution-page')>('./pages/attribution-page');
-    let shouldThrow = true;
+    let thrownError: Error | null = new Error('unexpected render failure');
     const pageSpy = vi.spyOn(pageModule, 'AttributionPage').mockImplementation((props) => {
-      if (shouldThrow) throw new Error('unexpected render failure');
+      if (thrownError) throw thrownError;
       return actual.AttributionPage(props);
     });
 
@@ -49,8 +49,13 @@ describe('addon entrypoint', () => {
 
       expect(screen.getByText('Something went wrong')).toBeInTheDocument();
       expect(screen.getByText('unexpected render failure')).toBeInTheDocument();
+      expect(api.logger.error).toHaveBeenCalledWith('Render error in Portfolio Insights: unexpected render failure');
 
-      shouldThrow = false;
+      thrownError = new Error('');
+      await user.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(screen.getByText('An unexpected error occurred.')).toBeInTheDocument();
+
+      thrownError = null;
       await user.click(screen.getByRole('button', { name: 'Try again' }));
       expect(await screen.findByRole('heading', { name: 'Portfolio Insights' })).toBeInTheDocument();
     } finally {

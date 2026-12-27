@@ -257,8 +257,8 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               date={custom}
               onDateChange={(r) =>
                 updatePrefs({
-                  from: r?.from ? format(r.from, 'yyyy-MM-dd') : undefined,
-                  to: r?.to ? format(r.to, 'yyyy-MM-dd') : undefined,
+                  from: r?.from && isValid(r.from) ? format(r.from, 'yyyy-MM-dd') : undefined,
+                  to: r?.to && isValid(r.to) ? format(r.to, 'yyyy-MM-dd') : undefined,
                 })
               }
             />

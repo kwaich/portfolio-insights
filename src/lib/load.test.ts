@@ -232,6 +232,24 @@ describe('loadAttributionInput', () => {
       makeActivity({
         accountId: 'cc-acct',
         date: new Date(2026, 0, 5),
+        activityType: 'BUY',
+        assetId: 'US4',
+        currency: 'USD',
+        accountCurrency: 'CAD',
+        fxRate: 'Infinity',
+      }),
+      makeActivity({
+        accountId: 'cc-acct',
+        date: new Date(2026, 0, 5),
+        activityType: 'BUY',
+        assetId: 'US5',
+        currency: 'USD',
+        accountCurrency: 'JPY',
+        fxRate: 'abc',
+      }),
+      makeActivity({
+        accountId: 'cc-acct',
+        date: new Date(2026, 0, 5),
         activityType: 'CREDIT',
         assetId: '$CASH-USD',
         amount: '10',
@@ -265,15 +283,15 @@ describe('loadAttributionInput', () => {
 
     expect([...requestedCurrencies].sort()).toEqual(['EUR', 'USD']);
     expect(loaded.input.activities[0]).toMatchObject({ accountType: 'SECURITIES', isExternal: undefined });
-    expect(loaded.input.activities[3]).toMatchObject({ accountType: 'CREDIT_CARD', isExternal: true });
-    expect(loaded.input.activities[4]).toMatchObject({ accountType: 'SECURITIES', isExternal: false });
+    expect(loaded.input.activities[5]).toMatchObject({ accountType: 'CREDIT_CARD', isExternal: true });
+    expect(loaded.input.activities[6]).toMatchObject({ accountType: 'SECURITIES', isExternal: false });
   });
 
-  it('resolves activity dates in settings.timezone, preserves date-only strings, and falls back on invalid timezone', async () => {
+  it('resolves activity dates in settings.timezone, preserves date-only strings, filters across end, and falls back on invalid timezone', async () => {
     const { api, hostApi } = makeHostApi();
     const activities = [
       makeActivity({ accountId: 'a1', date: '2026-01-05' as unknown as Date, assetId: 'D1', currency: 'SGD' }),
-      makeActivity({ accountId: 'a1', date: '2026-01-01T01:00:00Z' as unknown as Date, assetId: 'D2', currency: 'SGD' }),
+      makeActivity({ accountId: 'a1', date: new Date('2026-01-01T01:00:00Z'), assetId: 'D2', currency: 'SGD' }),
     ];
     const mkBase = (timezone?: string) => ({
       settings: makeSettings({ baseCurrency: 'SGD', timezone }),
@@ -293,6 +311,23 @@ describe('loadAttributionInput', () => {
 
     const sg = await loadAttributionInput(hostApi, mkBase('Asia/Singapore'), { start: '2025-12-30', end: '2026-01-10' }, async () => []);
     expect(sg.input.activities.map((a) => a.date)).toEqual(['2026-01-05', '2026-01-01']);
+
+    // Activity shifted across opts.end boundary: included in LA (2025-12-31), excluded in SG (2026-01-01).
+    const laYearEnd = await loadAttributionInput(
+      hostApi,
+      mkBase('America/Los_Angeles'),
+      { start: '2025-12-30', end: '2025-12-31' },
+      async () => [],
+    );
+    expect(laYearEnd.input.activities.map((a) => a.assetId)).toEqual(['D2']);
+
+    const sgYearEnd = await loadAttributionInput(
+      hostApi,
+      mkBase('Asia/Singapore'),
+      { start: '2025-12-30', end: '2025-12-31' },
+      async () => [],
+    );
+    expect(sgYearEnd.input.activities).toEqual([]);
 
     const bad = await loadAttributionInput(hostApi, mkBase('Not/A_Zone'), { start: '2025-12-30', end: '2026-01-10' }, async () => []);
     expect(bad.input.activities[0].date).toBe('2026-01-05');

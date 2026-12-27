@@ -45,7 +45,7 @@
     {
       "category": "settings",
       "functions": ["get"],
-      "purpose": "Read the base currency"
+      "purpose": "Read the base currency and timezone"
     },
     {
       "category": "activities",
