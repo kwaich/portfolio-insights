@@ -45,7 +45,7 @@ import {
 import { format, parseISO } from 'date-fns';
 import type Decimal from 'decimal.js';
 import { AlertTriangle, ArrowDown, ArrowUp } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { attribute } from '../lib/attribution/attribute';
 import type { Components, LineResult } from '../lib/attribution/types';
 import { loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
@@ -176,7 +176,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   });
 
   const data = report.data;
-  const nameOf = (l: LineResult) => (l.kind === 'cash' ? `Cash ${l.id}` : (data?.names[l.id] ?? l.id));
+  const nameOf = useCallback((l: LineResult) => (l.kind === 'cash' ? `Cash ${l.id}` : (data?.names[l.id] ?? l.id)), [data]);
 
   const rows = useMemo(() => {
     if (!data) return [];
@@ -186,7 +186,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
       const c = typeof x === 'string' ? x.localeCompare(y as string) : x - (y as number);
       return sort.desc ? -c : c;
     });
-  }, [data, sort]);
+  }, [data, nameOf, sort]);
 
   const ccy = data?.result.baseCurrency ?? 'USD';
   const money = useMemo(() => new Intl.NumberFormat(undefined, { style: 'currency', currency: ccy }), [ccy]);

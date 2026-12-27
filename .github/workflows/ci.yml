@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   ci:
     runs-on: ubuntu-latest
@@ -28,11 +35,59 @@ jobs:
       - name: Format check
         run: pnpm format:check
 
+      - name: Lint
+        run: pnpm lint
+
       - name: Type check
         run: pnpm type-check
 
       - name: Build
         run: pnpm build
 
-      - name: Test
-        run: pnpm test
+      - name: Test with coverage
+        run: pnpm test:coverage
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+          const summaryPath = 'coverage/coverage-summary.json';
+          const outPath = process.env.GITHUB_STEP_SUMMARY;
+          if (!fs.existsSync(summaryPath) || !outPath) process.exit(0);
+          const data = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+          const fmt = (m) => (m ? m.pct.toFixed(2) + '%' : 'n/a');
+          const rows = [['total', data.total], ...Object.entries(data).filter(([k]) => k !== 'total').sort(([a], [b]) => a.localeCompare(b))];
+          const root = process.cwd() + '/';
+          const lines = [
+            '### Test Coverage',
+            '',
+            '| File | Lines | Branches | Functions | Statements |',
+            '| --- | ---: | ---: | ---: | ---: |',
+            ...rows.map(
+              ([k, v]) =>
+                '| ' +
+                (k === 'total' ? '**Total**' : '`' + k.replace(root, '') + '`') +
+                ' | ' +
+                fmt(v.lines) +
+                ' | ' +
+                fmt(v.branches) +
+                ' | ' +
+                fmt(v.functions) +
+                ' | ' +
+                fmt(v.statements) +
+                ' |',
+            ),
+            '',
+          ];
+          fs.appendFileSync(outPath, lines.join('\n'));
+          EOF
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 7
+          if-no-files-found: ignore

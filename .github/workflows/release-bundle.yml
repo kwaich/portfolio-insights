@@ -27,6 +27,33 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify tag and version match
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+          const tag = process.env.RELEASE_TAG;
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+          if (tag !== 'v' + pkg.version || tag !== 'v' + manifest.version) {
+            console.error('Release tag mismatch:', { tag, pkg: pkg.version, manifest: manifest.version });
+            process.exit(1);
+          }
+          EOF
+
+      - name: Format check
+        run: pnpm format:check
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Type check
+        run: pnpm type-check
+
+      - name: Test with coverage
+        run: pnpm test:coverage
+
       - name: Build release bundle
         run: pnpm bundle
 

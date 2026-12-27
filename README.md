@@ -12,6 +12,9 @@ pnpm install
 pnpm run dev:server
 # Run unit tests (vitest), the type checker and the format check
 pnpm test
+pnpm test:watch
+pnpm test:coverage
+pnpm lint
 pnpm run type-check
 pnpm run format:check
 

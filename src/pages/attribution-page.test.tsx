@@ -1,0 +1,363 @@
+// @vitest-environment jsdom
+import { QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import Decimal from 'decimal.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as attributeModule from '../lib/attribution/attribute';
+import { makeAccount, makeActivity, makeAddonContext, makeAsset, makeQuote, makeSettings } from '../test/factories';
+import { AttributionPage } from './attribution-page';
+
+vi.mock('../lib/attribution/attribute', { spy: true });
+
+function renderPage(setup?: (deps: ReturnType<typeof makeAddonContext>) => void) {
+  const deps = makeAddonContext();
+  setup?.(deps);
+  const result = render(
+    <QueryClientProvider client={deps.queryClient}>
+      <AttributionPage ctx={deps.ctx} />
+    </QueryClientProvider>,
+  );
+  return { ...deps, ...result };
+}
+
+function seedStandardPortfolio(deps: ReturnType<typeof makeAddonContext>) {
+  const mainAcct = makeAccount({ id: 'a1', name: 'Main Brokerage', trackingMode: 'TRANSACTIONS' });
+  const holdAcct = makeAccount({ id: 'a2', name: 'Old Snapshot', trackingMode: 'HOLDINGS' });
+
+  deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+  deps.api.accounts.getAll.mockResolvedValue([mainAcct, holdAcct]);
+  deps.api.activities.getAll.mockResolvedValue([
+    makeActivity({
+      accountId: 'a1',
+      date: new Date(2025, 11, 31),
+      activityType: 'DEPOSIT',
+      assetId: '$CASH-SGD',
+      amount: '10000',
+      currency: 'SGD',
+    }),
+    makeActivity({
+      accountId: 'a1',
+      date: new Date(2025, 11, 31),
+      activityType: 'BUY',
+      assetId: 'LOCAL',
+      assetSymbol: 'D05',
+      assetName: 'DBS Group',
+      quantity: '100',
+      unitPrice: '40',
+      currency: 'SGD',
+    }),
+    makeActivity({
+      accountId: 'a1',
+      date: new Date(2025, 11, 31),
+      activityType: 'BUY',
+      assetId: 'LONG',
+      assetSymbol: '0P0001AF7U',
+      assetName: 'Global Equity Index Fund Class A',
+      quantity: '60',
+      unitPrice: '100',
+      currency: 'USD',
+      accountCurrency: 'SGD',
+      fxRate: '1',
+    }),
+  ]);
+  deps.api.assets.getProfile.mockImplementation(async (id) => makeAsset({ id, instrumentType: 'EQUITY' }));
+  deps.api.quotes.getHistory.mockImplementation(async (id) => {
+    if (id === 'LOCAL') {
+      return [
+        makeQuote({ assetId: 'LOCAL', timestamp: '2025-12-31T00:00:00Z', close: 40, currency: 'SGD' }),
+        makeQuote({ assetId: 'LOCAL', timestamp: '2026-03-20T00:00:00Z', close: 45, currency: 'SGD' }),
+      ];
+    }
+    return [
+      makeQuote({ assetId: 'LONG', timestamp: '2025-12-31T00:00:00Z', close: 100, currency: 'USD' }),
+      makeQuote({ assetId: 'LONG', timestamp: '2026-03-20T00:00:00Z', close: 110, currency: 'USD' }),
+    ];
+  });
+  deps.api.exchangeRates.getRatesForDates.mockImplementation(async (pairs) =>
+    pairs.map((p) => ({ ...p, rate: p.date >= '2026-03-01' ? 1.3 : 1.35, error: null })),
+  );
+  deps.api.performance.calculateSummary.mockResolvedValue({ returns: { twr: 0.0825 } } as never);
+}
+
+describe('AttributionPage', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 2, 20)); // 2026-03-20 local
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('shows skeleton while loading, then renders summary, chart with truncated labels, table, and data notes', async () => {
+    let resolveSettings!: (v: ReturnType<typeof makeSettings>) => void;
+    const deps = makeAddonContext();
+    seedStandardPortfolio(deps);
+    deps.api.settings.get.mockReturnValue(
+      new Promise((resolve) => {
+        resolveSettings = resolve;
+      }),
+    );
+
+    render(
+      <QueryClientProvider client={deps.queryClient}>
+        <AttributionPage ctx={deps.ctx} />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId('skeleton')).toBeInTheDocument();
+    resolveSettings(makeSettings({ baseCurrency: 'SGD' }));
+
+    expect(await screen.findByText(/Currency moves contributed/)).toBeInTheDocument();
+    expect(screen.getByText('2025-12-31 → 2026-03-20')).toBeInTheDocument();
+    expect(screen.getByText('+8.25%')).toBeInTheDocument(); // Wealthfolio TWR
+
+    // Data notes lists the excluded HOLDINGS account.
+    const dataNotes = screen.getByText('Data notes').parentElement!;
+    expect(within(dataNotes).getByText(/Old Snapshot/)).toBeInTheDocument();
+
+    // Chart data sorted descending by contribution and long Morningstar name truncated to 19 chars + ellipsis.
+    const chartEl = screen.getByTestId('bar-chart');
+    const chartData = JSON.parse(chartEl.getAttribute('data-chart-data') ?? '[]') as { name: string }[];
+    expect(chartData.map((d) => d.name)).toEqual(['D05', 'Global Equity Index Fund Class A']);
+    const ticks = screen.getByTestId('y-axis-ticks');
+    expect(ticks).toHaveTextContent('Global Equity Index…');
+    expect(ticks).toHaveTextContent('D05');
+    expect(screen.getByTestId('x-axis-sample')).toHaveTextContent('1.5%');
+    expect(screen.getByTestId('chart-tooltip-content')).toHaveTextContent('Price');
+    expect(screen.getByTestId('chart-tooltip-content')).toHaveTextContent('customKey');
+
+    // Table header carries base currency and footer shows Total.
+    expect(screen.getByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(screen.getByText('USD')).toBeInTheDocument(); // foreign currency badge
+    expect(screen.getByText('Total')).toBeInTheDocument();
+  });
+
+  it('recovers from corrupt or failed preference reads and logs storage write errors', async () => {
+    const user = userEvent.setup();
+    const { api } = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue('{bad json');
+      deps.api.storage.set.mockRejectedValue(new Error('disk full'));
+    });
+
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read saved preferences'));
+
+    await user.click(screen.getByRole('radio', { name: '1M' }));
+    await waitFor(() => {
+      expect(api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not save preferences'));
+    });
+  });
+
+  it('restores saved prefs, supports CUSTOM range prompt and completion, and filters by account', async () => {
+    const user = userEvent.setup();
+    const { api } = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'CUSTOM', accountId: 'all', from: '2026-01-01' }));
+    });
+
+    expect(await screen.findByText('Pick a start and end date.')).toBeInTheDocument();
+    expect(api.quotes.getHistory).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('To date'), { target: { value: '2026-02-15' } });
+    expect(await screen.findByText('2025-12-31 → 2026-02-15')).toBeInTheDocument();
+
+    // Clearing a date updates prefs back to undefined.
+    fireEvent.change(screen.getByLabelText('From date'), { target: { value: '' } });
+    expect(await screen.findByText('Pick a start and end date.')).toBeInTheDocument();
+
+    // Switching to ALL fetches inception range and changing account persists the accountId.
+    await user.click(screen.getByRole('radio', { name: 'Since inception' }));
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Account'), 'a2');
+    expect(await screen.findByText('No holdings in this period.')).toBeInTheDocument();
+    expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountId":"a2"'));
+  });
+
+  it('sorts holdings table by toggling direction and applying column defaults', async () => {
+    const user = userEvent.setup();
+    renderPage(seedStandardPortfolio);
+
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    const contribHead = screen.getByRole('columnheader', { name: 'Contribution' });
+    expect(contribHead).toHaveAttribute('aria-sort', 'descending');
+
+    const getBodyNames = () =>
+      within(screen.getByRole('table').querySelector('tbody')!)
+        .getAllByRole('row')
+        .map((row) => row.querySelector('td')!.textContent);
+
+    expect(getBodyNames()[0]).toContain('D05');
+
+    // Clicking active column toggles ascending.
+    await user.click(screen.getByRole('button', { name: 'Contribution' }));
+    expect(contribHead).toHaveAttribute('aria-sort', 'ascending');
+    expect(getBodyNames()[0]).toContain('Global Equity Index Fund Class A');
+
+    // Clicking Holding defaults to ascending.
+    await user.click(screen.getByRole('button', { name: 'Holding' }));
+    expect(screen.getByRole('columnheader', { name: 'Holding' })).toHaveAttribute('aria-sort', 'ascending');
+    expect(getBodyNames()[0]).toContain('D05');
+
+    // Clicking Price effect defaults to descending.
+    await user.click(screen.getByRole('button', { name: 'Price effect' }));
+    expect(screen.getByRole('columnheader', { name: 'Price effect' })).toHaveAttribute('aria-sort', 'descending');
+  });
+
+  it('renders empty state, load errors, FX gap notes, and reconciliation failures', async () => {
+    // 1. Empty state
+    const empty = renderPage((deps) => {
+      deps.api.settings.get.mockResolvedValue(makeSettings());
+      deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+      deps.api.activities.getAll.mockResolvedValue([]);
+    });
+    expect(await screen.findByText('No holdings in this period.')).toBeInTheDocument();
+    expect(screen.getByText(/No capital was invested during this period/)).toBeInTheDocument();
+    empty.unmount();
+
+    // 2. Load error
+    const errored = renderPage((deps) => {
+      deps.api.settings.get.mockRejectedValue(new Error('network down'));
+    });
+    expect(await screen.findByText('Could not build the report')).toBeInTheDocument();
+    expect(screen.getByText('network down')).toBeInTheDocument();
+    errored.unmount();
+
+    // 3. Reconciliation failure + FX gap notes
+    const zero = new Decimal(0);
+    vi.mocked(attributeModule.attribute).mockReturnValueOnce({
+      baseCurrency: 'SGD',
+      start: '2025-12-31',
+      end: '2026-03-20',
+      lines: [
+        {
+          key: 'asset:BAD',
+          kind: 'asset',
+          id: 'BAD',
+          currency: 'USD',
+          gaps: [],
+          startValue: new Decimal(100),
+          endValue: new Decimal(110),
+          netFlows: zero,
+          income: zero,
+          priceEffect: new Decimal(5),
+          fxEffect: zero,
+          gain: new Decimal(5),
+          contributionPp: new Decimal(5),
+          pricePp: new Decimal(5),
+          fxPp: zero,
+          incomePp: zero,
+          residual: new Decimal(-5),
+          reconciled: false,
+        },
+      ],
+      total: {
+        startValue: new Decimal(100),
+        endValue: new Decimal(110),
+        netFlows: zero,
+        externalFlows: zero,
+        income: zero,
+        priceEffect: new Decimal(5),
+        fxEffect: zero,
+        gain: new Decimal(5),
+        contributionPp: new Decimal(5),
+        pricePp: new Decimal(5),
+        fxPp: zero,
+        incomePp: zero,
+        residual: new Decimal(-5),
+        reconciled: false,
+      },
+      averageCapital: new Decimal(100),
+      fxGaps: { USD: [{ from: '2026-01-01', to: '2026-01-10', days: 9 }] },
+      warnings: ['custom engine warning'],
+    });
+
+    renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.performance.calculateSummary.mockResolvedValue({ returns: { twr: undefined } } as never);
+    });
+
+    expect(await screen.findByText('Reconciliation failed')).toBeInTheDocument();
+    expect(screen.getByText(/price \+ FX \+ income is off by/)).toBeInTheDocument();
+    expect(screen.getByText(/Portfolio total is off from/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Does not reconcile/)).toBeInTheDocument();
+    expect(screen.getByText(/USD FX: no rate from 2026-01-01 to 2026-01-10 \(9 days\)/)).toBeInTheDocument();
+    expect(screen.getByText('custom engine warning')).toBeInTheDocument();
+  });
+
+  it('handles missing price alerts and re-sync success, lingering gap warning, and failure', async () => {
+    const user = userEvent.setup();
+    let emitComplete!: () => void;
+    let emitError!: (msg: string) => void;
+    let hasGap = true;
+
+    const { api } = renderPage((deps) => {
+      deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+      deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+      deps.api.activities.getAll.mockResolvedValue([
+        makeActivity({
+          accountId: 'a1',
+          date: new Date(2025, 11, 31),
+          activityType: 'BUY',
+          assetId: 'GAP',
+          assetSymbol: 'GAPX',
+          quantity: '10',
+          unitPrice: '10',
+          currency: 'SGD',
+        }),
+      ]);
+      deps.api.quotes.getHistory.mockImplementation(async () =>
+        hasGap
+          ? [makeQuote({ assetId: 'GAP', timestamp: '2025-12-31T00:00:00Z', close: 10, currency: 'SGD' })]
+          : [
+              makeQuote({ assetId: 'GAP', timestamp: '2025-12-31T00:00:00Z', close: 10, currency: 'SGD' }),
+              ...Array.from({ length: 20 }, (_, i) => {
+                const d = new Date(2026, 0, 1 + i * 4);
+                const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                return makeQuote({ assetId: 'GAP', timestamp: `${iso}T00:00:00Z`, close: 10 + i * 0.1, currency: 'SGD' });
+              }),
+              makeQuote({ assetId: 'GAP', timestamp: '2026-03-20T00:00:00Z', close: 12, currency: 'SGD' }),
+            ],
+      );
+      deps.api.events.portfolio.onUpdateComplete.mockImplementation(async (cb) => {
+        emitComplete = () => cb({ event: 'complete', payload: undefined } as never);
+        return () => {};
+      });
+      deps.api.events.portfolio.onUpdateError.mockImplementation(async (cb) => {
+        emitError = (msg) => cb({ event: 'error', payload: msg } as never);
+        return () => {};
+      });
+      deps.api.market.sync.mockResolvedValue(undefined);
+    });
+
+    expect(await screen.findByText('Missing prices (1 holding)')).toBeInTheDocument();
+
+    // 1. Re-sync succeeds but gap persists -> toast.warning
+    await user.click(screen.getByRole('button', { name: 'Re-sync prices' }));
+    expect(await screen.findByRole('button', { name: 'Re-syncing…' })).toBeDisabled();
+    emitComplete();
+    await waitFor(() => {
+      expect(api.toast.warning).toHaveBeenCalledWith(expect.stringContaining('still no prices'));
+    });
+
+    // 2. Re-sync fails -> toast.error
+    await user.click(screen.getByRole('button', { name: 'Re-sync prices' }));
+    await waitFor(() => expect(api.market.sync).toHaveBeenCalledTimes(2));
+    emitError('provider offline');
+    await waitFor(() => {
+      expect(api.toast.error).toHaveBeenCalledWith('Price re-sync failed: provider offline');
+    });
+
+    // 3. Re-sync closes gap -> toast.success
+    hasGap = false;
+    await user.click(screen.getByRole('button', { name: 'Re-sync prices' }));
+    await waitFor(() => expect(api.market.sync).toHaveBeenCalledTimes(3));
+    emitComplete();
+    await waitFor(() => {
+      expect(api.toast.success).toHaveBeenCalledWith('GAPX: prices updated.');
+    });
+  });
+});

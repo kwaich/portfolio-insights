@@ -1,7 +1,7 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
-const hostProvidedDependencies = [
+export const hostProvidedDependencies = [
   '@tanstack/react-query',
   '@wealthfolio/addon-sdk',
   '@wealthfolio/addon-sdk/goal-progress',

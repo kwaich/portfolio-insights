@@ -1,0 +1,314 @@
+import type { ExchangeRateDateQuery, ExchangeRateDateResult, Quote } from '@wealthfolio/addon-sdk';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { makeAccount, makeActivity, makeAsset, makeHostApi, makeQuote, makeSettings } from '../test/factories';
+import { addDays } from './attribution/series';
+import { loadAttributionInput, loadBase, loadTwr, resyncPrices } from './load';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('loadBase', () => {
+  it('fetches settings, accounts, and activities, deduplicates non-cash assets, and resolves contract multipliers', async () => {
+    const { api, hostApi } = makeHostApi();
+    const settings = makeSettings({ baseCurrency: 'SGD' });
+    const accounts = [makeAccount({ id: 'a1' })];
+    const activities = [
+      makeActivity({ assetId: '$CASH-SGD' }),
+      makeActivity({ assetId: '' }),
+      makeActivity({ assetId: 'OPT1' }),
+      makeActivity({ assetId: 'OPT1' }), // duplicate
+      makeActivity({ assetId: 'OPT2' }),
+      makeActivity({ assetId: 'OPT3' }),
+      makeActivity({ assetId: 'FUT1' }),
+      makeActivity({ assetId: 'EQ1' }),
+      makeActivity({ assetId: 'BAD' }),
+    ];
+
+    api.settings.get.mockResolvedValue(settings);
+    api.accounts.getAll.mockResolvedValue(accounts);
+    api.activities.getAll.mockResolvedValue(activities);
+    api.assets.getProfile.mockImplementation(async (id) => {
+      switch (id) {
+        case 'OPT1':
+          return makeAsset({ id, instrumentType: 'OPTION', metadata: { option: { multiplier: 50 } } });
+        case 'OPT2':
+          return makeAsset({ id, instrumentType: 'OPTION', metadata: { contractMultiplier: 10 } });
+        case 'OPT3':
+          return makeAsset({ id, instrumentType: 'OPTION', metadata: { option: { multiplier: 0 } } });
+        case 'FUT1':
+          return makeAsset({ id, instrumentType: 'FUTURE', metadata: { contractMultiplier: 25 } });
+        case 'EQ1':
+          return makeAsset({ id, instrumentType: 'EQUITY', metadata: { contractMultiplier: -2 } });
+        case 'BAD':
+          throw new Error('not found');
+        default:
+          return makeAsset({ id });
+      }
+    });
+
+    const base = await loadBase(hostApi);
+
+    expect(base.settings).toBe(settings);
+    expect(base.accounts).toBe(accounts);
+    expect(base.activities).toBe(activities);
+    expect(api.assets.getProfile).toHaveBeenCalledTimes(6);
+    expect(base.multipliers).toEqual({
+      OPT1: '50',
+      OPT2: '10',
+      OPT3: '100',
+      FUT1: '25',
+      EQ1: '1',
+    });
+    expect(base.profileErrors).toEqual(['Asset profile for BAD unavailable (Error: not found); valued at 1 unit per contract']);
+  });
+});
+
+describe('loadAttributionInput', () => {
+  it('filters accounts, excludes HOLDINGS accounts, filters status and end date, and resolves display names', async () => {
+    const { api, hostApi } = makeHostApi();
+    const txAccount = makeAccount({ id: 'tx', name: 'Broker', trackingMode: 'TRANSACTIONS' });
+    const holdAccount = makeAccount({ id: 'hold', name: 'Manual', trackingMode: 'HOLDINGS' });
+    const unsetAccount = makeAccount({ id: 'unset', name: 'Legacy', trackingMode: 'NOT_SET' });
+    const activities = [
+      makeActivity({
+        accountId: 'tx',
+        date: new Date(2026, 0, 5),
+        assetId: 'AAPL',
+        assetSymbol: 'AAPL',
+        assetName: 'Apple',
+        status: 'POSTED',
+      }),
+      makeActivity({
+        accountId: 'tx',
+        date: new Date(2026, 0, 6),
+        assetId: 'FUND1',
+        assetSymbol: '0P0001AF7U',
+        assetName: 'World Fund',
+        status: undefined,
+      }),
+      makeActivity({ accountId: 'tx', date: new Date(2026, 0, 7), assetId: 'FUND2', assetSymbol: '0P0001AF7V', assetName: '' }),
+      makeActivity({ accountId: 'tx', date: new Date(2026, 0, 7), assetId: 'NO_SYM', assetSymbol: '', assetName: '' }),
+      makeActivity({ accountId: 'tx', date: new Date(2026, 0, 8), assetId: 'DRAFT_ID', assetSymbol: 'DRFT', status: 'DRAFT' }),
+      makeActivity({ accountId: 'tx', date: new Date(2026, 0, 15), assetId: 'FUTURE_ID', assetSymbol: 'FUTR', status: 'POSTED' }),
+      makeActivity({ accountId: 'hold', date: new Date(2026, 0, 5), assetId: 'HOLD_ID', assetSymbol: 'HLD' }),
+      makeActivity({ accountId: 'tx', date: new Date(2026, 0, 5), assetId: '$CASH-SGD', assetSymbol: '$CASH-SGD' }),
+    ];
+
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [txAccount, holdAccount, unsetAccount],
+      activities,
+      multipliers: { AAPL: '1' },
+      profileErrors: ['profile warn'],
+    };
+
+    const getHistory = vi.fn(async (id: string): Promise<Quote[]> =>
+      id === 'AAPL'
+        ? [
+            makeQuote({ assetId: 'AAPL', timestamp: '2026-01-05T16:00:00Z', close: 100, currency: 'SGD' }),
+            makeQuote({ assetId: 'AAPL', timestamp: '2026-01-20T16:00:00Z', close: 120, currency: 'SGD' }),
+          ]
+        : [],
+    );
+
+    const loaded = await loadAttributionInput(hostApi, base, { start: null, end: '2026-01-10' }, getHistory);
+
+    expect(loaded.excludedAccounts).toEqual(['Manual']);
+    expect(loaded.accountIds).toEqual(['tx', 'unset']);
+    expect(loaded.input.start).toBe('2026-01-04');
+    expect(loaded.input.activities.map((a) => a.assetId)).toEqual(['AAPL', 'FUND1', 'FUND2', 'NO_SYM', null]);
+    expect(loaded.names).toEqual({
+      AAPL: 'AAPL',
+      FUND1: 'World Fund',
+      FUND2: '0P0001AF7V',
+      NO_SYM: 'NO_SYM',
+      HOLD_ID: 'HLD',
+      DRAFT_ID: 'DRFT',
+      FUTURE_ID: 'FUTR',
+    });
+    expect(loaded.input.quotes).toEqual({
+      AAPL: { currency: 'SGD', points: [{ date: '2026-01-05', value: 100 }] },
+    });
+    expect(loaded.warnings).toEqual(['profile warn']);
+    expect(loaded.twr).toBe(0.05);
+    expect(api.exchangeRates.getRatesForDates).not.toHaveBeenCalled();
+
+    // Selecting a single HOLDINGS account excludes it and yields empty accountIds (twr = null).
+    const holdOnly = await loadAttributionInput(hostApi, base, { accountId: 'hold', start: null, end: '2026-01-10' }, getHistory);
+    expect(holdOnly.excludedAccounts).toEqual(['Manual']);
+    expect(holdOnly.accountIds).toEqual([]);
+    expect(holdOnly.input.activities).toEqual([]);
+    expect(holdOnly.input.start).toBe('2026-01-09');
+    expect(holdOnly.twr).toBeNull();
+  });
+
+  it('chunks FX requests at 500 pairs, records missing-rate warnings, and fetches quote-only currencies in pass 2', async () => {
+    const { api, hostApi } = makeHostApi();
+    const start = '2025-01-01';
+    const end = addDays(start, 299); // 300 days inclusive
+    const activities = [
+      makeActivity({ accountId: 'a1', date: new Date(2025, 0, 1), assetId: 'A1', currency: 'USD' }),
+      makeActivity({ accountId: 'a1', date: new Date(2025, 0, 1), assetId: 'A2', currency: 'EUR' }),
+      makeActivity({ accountId: 'a1', date: new Date(2025, 0, 1), assetId: 'A3', currency: 'SGD' }),
+    ];
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [makeAccount({ id: 'a1' })],
+      activities,
+      multipliers: {},
+      profileErrors: [],
+    };
+
+    const chunkSizes: number[] = [];
+    api.exchangeRates.getRatesForDates.mockImplementation(async (pairs: ExchangeRateDateQuery[]): Promise<ExchangeRateDateResult[]> => {
+      chunkSizes.push(pairs.length);
+      return pairs.map((p, idx) => {
+        if (p.fromCurrency === 'USD' && idx === 0) {
+          return { ...p, rate: null, error: 'provider timeout' };
+        }
+        if (p.fromCurrency === 'EUR' && idx === 0) {
+          return { ...p, rate: null, error: null };
+        }
+        return { ...p, rate: p.fromCurrency === 'GBP' ? 1.7 : 1.35, error: null };
+      });
+    });
+
+    const getHistory = vi.fn(async (id: string): Promise<Quote[]> => {
+      if (id === 'A3') {
+        return [makeQuote({ assetId: 'A3', timestamp: '2025-01-02T00:00:00Z', close: 50, currency: 'GBP' })];
+      }
+      return [];
+    });
+
+    const loaded = await loadAttributionInput(hostApi, base, { start, end }, getHistory);
+
+    // Pass 1: USD + EUR = 600 pairs -> chunks of 500 and 100. Pass 2: GBP = 300 pairs.
+    expect(chunkSizes).toEqual([500, 100, 300]);
+    expect(loaded.warnings).toContain('FX USD/SGD: provider timeout');
+    expect(loaded.warnings).toContain('FX EUR/SGD: no rate');
+    expect(loaded.input.fxToBase.GBP).toHaveLength(300);
+    expect(loaded.input.fxToBase.SGD).toBeUndefined();
+  });
+});
+
+describe('loadTwr', () => {
+  it('returns null without calling host when accountIds is empty', async () => {
+    const { api, hostApi } = makeHostApi();
+    expect(await loadTwr(hostApi, [], '2026-01-01', '2026-01-10')).toBeNull();
+    expect(api.performance.calculateSummary).not.toHaveBeenCalled();
+  });
+
+  it('uses direct accountId for a single account and filter for multiple accounts', async () => {
+    const { api, hostApi } = makeHostApi();
+    api.performance.calculateSummary.mockResolvedValueOnce({ returns: { twr: 0.12 } } as never);
+    expect(await loadTwr(hostApi, ['a1'], '2026-01-01', '2026-01-10')).toBe(0.12);
+    expect(api.performance.calculateSummary).toHaveBeenLastCalledWith({
+      itemType: 'account',
+      itemId: 'a1',
+      startDate: '2026-01-01',
+      endDate: '2026-01-10',
+    });
+
+    api.performance.calculateSummary.mockResolvedValueOnce({ returns: { twr: undefined } } as never);
+    expect(await loadTwr(hostApi, ['a1', 'a2'], '2026-01-01', '2026-01-10')).toBeNull();
+    expect(api.performance.calculateSummary).toHaveBeenLastCalledWith({
+      itemType: 'account',
+      itemId: 'portfolio-insights:scope',
+      startDate: '2026-01-01',
+      endDate: '2026-01-10',
+      filter: { type: 'accounts', accountIds: ['a1', 'a2'] },
+    });
+  });
+
+  it('logs a warning and returns null when calculateSummary rejects', async () => {
+    const { api, hostApi } = makeHostApi();
+    api.performance.calculateSummary.mockRejectedValue(new Error('boom'));
+    expect(await loadTwr(hostApi, ['a1'], '2026-01-01', '2026-01-10')).toBeNull();
+    expect(api.logger.warn).toHaveBeenCalledWith('TWR unavailable for a1: Error: boom');
+  });
+});
+
+describe('resyncPrices', () => {
+  it('registers listeners before calling market.sync, resolves on updateComplete, and unlistens', async () => {
+    const { api, hostApi } = makeHostApi();
+    const order: string[] = [];
+    const unlistenComplete = vi.fn();
+    const unlistenError = vi.fn();
+    let emitComplete: (() => void) | undefined;
+
+    api.events.portfolio.onUpdateComplete.mockImplementation(async (cb) => {
+      order.push('onUpdateComplete');
+      emitComplete = () => cb({ event: 'complete', payload: undefined } as never);
+      return unlistenComplete;
+    });
+    api.events.portfolio.onUpdateError.mockImplementation(async () => {
+      order.push('onUpdateError');
+      return unlistenError;
+    });
+    api.market.sync.mockImplementation(async () => {
+      order.push('sync');
+      emitComplete?.();
+    });
+
+    await resyncPrices(hostApi, 'AAPL');
+
+    expect(order).toEqual(['onUpdateComplete', 'onUpdateError', 'sync']);
+    expect(api.market.sync).toHaveBeenCalledWith(['AAPL'], true);
+    expect(unlistenComplete).toHaveBeenCalledTimes(1);
+    expect(unlistenError).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with event payload on updateError and unlistens', async () => {
+    const { api, hostApi } = makeHostApi();
+    const unlistenComplete = vi.fn();
+    const unlistenError = vi.fn();
+    let emitError: ((payload: unknown) => void) | undefined;
+
+    api.events.portfolio.onUpdateComplete.mockResolvedValue(unlistenComplete);
+    api.events.portfolio.onUpdateError.mockImplementation(async (cb) => {
+      emitError = (payload) => cb({ event: 'error', payload } as never);
+      return unlistenError;
+    });
+    api.market.sync.mockImplementation(async () => {
+      emitError?.('rate limited');
+    });
+
+    await expect(resyncPrices(hostApi, 'AAPL')).rejects.toThrow('rate limited');
+    expect(unlistenComplete).toHaveBeenCalledTimes(1);
+    expect(unlistenError).toHaveBeenCalledTimes(1);
+  });
+
+  it('times out after 120 seconds and unlistens', async () => {
+    vi.useFakeTimers();
+    const { api, hostApi } = makeHostApi();
+    const unlistenComplete = vi.fn();
+    const unlistenError = vi.fn();
+
+    api.events.portfolio.onUpdateComplete.mockResolvedValue(unlistenComplete);
+    api.events.portfolio.onUpdateError.mockResolvedValue(unlistenError);
+    api.market.sync.mockResolvedValue(undefined);
+
+    const promise = resyncPrices(hostApi, 'AAPL');
+    const expectation = expect(promise).rejects.toThrow('Wealthfolio did not finish the price sync in time');
+    await vi.advanceTimersByTimeAsync(120_000);
+    await expectation;
+
+    expect(unlistenComplete).toHaveBeenCalledTimes(1);
+    expect(unlistenError).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects and unlistens when market.sync throws', async () => {
+    const { api, hostApi } = makeHostApi();
+    const unlistenComplete = vi.fn();
+    const unlistenError = vi.fn();
+
+    api.events.portfolio.onUpdateComplete.mockResolvedValue(unlistenComplete);
+    api.events.portfolio.onUpdateError.mockResolvedValue(unlistenError);
+    api.market.sync.mockRejectedValue(new Error('sync failed'));
+
+    await expect(resyncPrices(hostApi, 'AAPL')).rejects.toThrow('sync failed');
+    expect(unlistenComplete).toHaveBeenCalledTimes(1);
+    expect(unlistenError).toHaveBeenCalledTimes(1);
+  });
+});

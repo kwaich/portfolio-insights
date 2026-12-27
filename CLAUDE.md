@@ -13,8 +13,12 @@ pnpm install
 pnpm build                        # vite build → dist/addon.js
 pnpm dev                          # vite build --watch
 pnpm dev:server                   # wealthfolio-addon dev (hot-reload into a running Wealthfolio)
-pnpm type-check                   # tsc --noEmit (there is no ESLint)
-pnpm test                         # vitest run (src/**/*.test.ts)
+pnpm type-check                   # tsc --noEmit
+pnpm lint                         # eslint . (flat config: eslint.config.js)
+pnpm lint:fix                     # eslint . --fix
+pnpm test                         # vitest run (src/**/*.test.{ts,tsx})
+pnpm test:watch                   # vitest (watch mode)
+pnpm test:coverage                # vitest run --coverage (V8 thresholds enforced)
 pnpm format                       # prettier --write . (CI runs pnpm format:check)
 pnpm bundle                       # clean + build + zip dist/<name>-<version>.zip for distribution
 ```
