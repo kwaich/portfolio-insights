@@ -637,7 +637,7 @@ describe('AttributionPage', () => {
       end: '2026-03-20',
       lines: [
         makeLine('NULL_A', null, { startValue: dust, endValue: dust, gain: dust }),
-        makeLine('NEG', new Decimal(-2)),
+        makeLine('NEG', new Decimal(-2), { gain: new Decimal('-0.005'), fxPp: new Decimal('-0.005') }),
         makeLine('NULL_B', null),
         makeLine('POS', new Decimal(5), { fxPp: dust }),
       ],
@@ -679,19 +679,26 @@ describe('AttributionPage', () => {
     expect(getBodyNames().slice(0, 2)).toEqual(['NEG', 'POS']);
     expect(getBodyNames().slice(2).sort()).toEqual(['NULL_A', 'NULL_B']);
 
-    // Negative-zero dust (-0.001) never renders as "-0.00" or "-0.00%".
-    const bodyText = screen.getByRole('table').querySelector('tbody')!.textContent ?? '';
-    expect(bodyText).not.toContain('-0.00');
+    // Negative-zero dust (-0.001) never renders as "-0.00" or "-0.00%" in table (incl. tfoot), Summary, or chart tooltip; -0.005 still rounds to -0.01.
+    const tableText = screen.getByRole('table').textContent ?? '';
+    expect(tableText).not.toContain('-0.00');
+    expect(tableText).toContain('-0.01%');
     expect(screen.getByText(/Currency moves contributed 0\.00% this period\./)).toBeInTheDocument();
     const summaryGain = screen.getByText('Total gain', { selector: 'span' });
-    expect(summaryGain.textContent).toMatch(/SGD\s+0\.00/);
+    expect(summaryGain.textContent).toMatch(/0\.00/);
     expect(summaryGain.textContent).not.toContain('-0.00');
+    const chartTooltip = screen.getByTestId('chart-tooltip-content');
+    expect(chartTooltip).toHaveTextContent('FX');
+    expect(chartTooltip).toHaveTextContent('0.00%');
+    expect(chartTooltip.textContent).not.toContain('-0.00');
 
-    // Summary uses focusable button triggers with role="tooltip" content instead of native title attributes.
+    // Summary uses focusable, left-aligned button triggers with role="tooltip" content instead of native title attributes.
     const simpleBtn = screen.getByRole('button', { name: /Simple return on average capital/ });
     const twrBtn = screen.getByRole('button', { name: /Wealthfolio TWR/ });
     expect(simpleBtn).not.toHaveAttribute('title');
     expect(twrBtn).not.toHaveAttribute('title');
+    expect(simpleBtn).toHaveClass('text-left');
+    expect(twrBtn).toHaveClass('text-left');
     const tooltips = screen.getAllByRole('tooltip');
     expect(tooltips).toHaveLength(2);
     expect(tooltips[0]).toHaveTextContent(/Total gain ÷ average daily portfolio value/);

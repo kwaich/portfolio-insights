@@ -14,7 +14,7 @@
     "dev": "vite build --watch",
     "dev:server": "wealthfolio-addon dev",
     "clean": "rm -rf dist",
-    "package": "rm -f \"dist/$npm_package_name-$npm_package_version.zip\" && zip -r \"dist/$npm_package_name-$npm_package_version.zip\" manifest.json dist/ README.md $([ -d assets ] && echo assets/) -x 'dist/*.zip'",
+    "package": "rm -f \"dist/$npm_package_name-$npm_package_version.zip\" && zip -r \"dist/$npm_package_name-$npm_package_version.zip\" manifest.json dist/ README.md $([ -d assets ] && echo assets/) -x '*.zip'",
     "bundle": "pnpm clean && pnpm build && pnpm package",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
@@ -69,13 +69,13 @@
     "decimal.js": "^10.6.0"
   },
   "engines": {
-    "node": ">=20"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "pnpm": {
     "overrides": {
-      "body-parser": ">=1.20.9 <2",
-      "qs": ">=6.16.1 <7",
-      "es-toolkit": ">=1.53.1 <2",
+      "body-parser@^1.0.0": ">=1.20.9 <2",
+      "qs@^6.0.0": ">=6.16.1 <7",
+      "es-toolkit@^1.0.0": ">=1.53.1 <2",
       "semver@^6.0.0": ">=6.3.2 <7"
     }
   },

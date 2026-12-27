@@ -75,6 +75,7 @@ export function ChartTooltipContent({ formatter }: { formatter?: (value: unknown
   return (
     <div data-testid="chart-tooltip-content">
       {formatter(1.234, 'price')}
+      {formatter(-0.001, 'fx')}
       {formatter(0.5, 'customKey')}
     </div>
   );

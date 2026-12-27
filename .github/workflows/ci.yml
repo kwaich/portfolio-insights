@@ -54,7 +54,7 @@ jobs:
 
           const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
           const bundle = readFileSync('dist/addon.js', 'utf8');
-          const imports = [...bundle.matchAll(/\bfrom\s*["']([^"']+)["']/g)].map((m) => m[1]);
+          const imports = [...bundle.matchAll(/\bfrom\s*["']([^"']+)["']|\bimport\s*(?:\(\s*)?["']([^"']+)["']/g)].map((m) => m[1] ?? m[2]);
           if (imports.length === 0) {
             console.error('No external imports parsed from dist/addon.js');
             process.exit(1);

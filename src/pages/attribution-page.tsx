@@ -122,8 +122,9 @@ const pct = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 2,
   signDisplay: 'exceptZero',
 });
+const clampZero = (n: number) => (Math.abs(n) < 0.005 ? 0 : n);
 /** `n` is in percent (pp); `empty` when it can't be computed. */
-const fmtPct = (n: number | null | undefined, empty = 'n/a') => (n == null ? empty : pct.format((Math.abs(n) < 0.005 ? 0 : n) / 100));
+const fmtPct = (n: number | null | undefined, empty = 'n/a') => (n == null ? empty : pct.format(clampZero(n) / 100));
 const displayNum = (d: Decimal) => (d.toDecimalPlaces(2).isZero() ? 0 : d.toNumber());
 // Colour by the value as shown (2 dp), so a figure that rounds to zero stays uncoloured.
 const signClass = (d: Decimal) => {
@@ -570,7 +571,7 @@ function Summary({
             </span>
             <Tooltip>
               <TooltipTrigger asChild>
-                <button type="button" className="cursor-help underline decoration-dotted underline-offset-4">
+                <button type="button" className="cursor-help text-left underline decoration-dotted underline-offset-4">
                   Simple return on average capital{' '}
                   <span className="text-foreground font-medium">{fmtPct(total.contributionPp?.toNumber())}</span>
                 </button>
@@ -582,7 +583,7 @@ function Summary({
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
-                <button type="button" className="cursor-help underline decoration-dotted underline-offset-4">
+                <button type="button" className="cursor-help text-left underline decoration-dotted underline-offset-4">
                   Wealthfolio TWR <span className="text-foreground font-medium">{fmtPct(twr == null ? null : twr * 100)}</span>
                 </button>
               </TooltipTrigger>
@@ -633,7 +634,7 @@ function ContributionChart({ lines, nameOf }: { lines: LineResult[]; nameOf: (l:
               formatter={(v, name) => (
                 <div className="flex w-full justify-between gap-4">
                   <span className="text-muted-foreground">{chartConfig[name as keyof typeof chartConfig]?.label ?? name}</span>
-                  <span className="font-mono tabular-nums">{Number(v).toFixed(2)}%</span>
+                  <span className="font-mono tabular-nums">{clampZero(Number(v)).toFixed(2)}%</span>
                 </div>
               )}
             />
