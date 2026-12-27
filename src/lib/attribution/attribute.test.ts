@@ -611,7 +611,7 @@ describe('missing data, FX gaps, and boundary conditions', () => {
       start: '2026-01-01',
       end: '2026-01-15',
       activities: [
-        // EUR deposit and immediate full buy+sell of zero-value leaves EUR line dropped? Use EUR deposit withdrawn same day before start.
+        // Same-day EUR deposit and withdrawal leaves a zero-activity EUR line that gets dropped.
         act({ date: '2026-01-01', type: 'DEPOSIT', amount: '100', currency: 'EUR' }),
         act({ date: '2026-01-01', type: 'WITHDRAWAL', amount: '100', currency: 'EUR' }),
         act({ date: '2026-01-01', type: 'DEPOSIT', amount: '100', currency: 'USD' }),

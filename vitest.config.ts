@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
@@ -7,11 +8,11 @@ export default defineConfig({
     alias: [
       {
         find: '@wealthfolio/ui/chart',
-        replacement: new URL('./src/test/mocks/wealthfolio-ui-chart.tsx', import.meta.url).pathname,
+        replacement: fileURLToPath(new URL('./src/test/mocks/wealthfolio-ui-chart.tsx', import.meta.url)),
       },
       {
         find: '@wealthfolio/ui',
-        replacement: new URL('./src/test/mocks/wealthfolio-ui.tsx', import.meta.url).pathname,
+        replacement: fileURLToPath(new URL('./src/test/mocks/wealthfolio-ui.tsx', import.meta.url)),
       },
     ],
   },

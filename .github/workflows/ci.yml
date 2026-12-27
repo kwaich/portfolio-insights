@@ -52,13 +52,13 @@ jobs:
         run: |
           node <<'EOF'
           const fs = require('fs');
+          const path = require('path');
           const summaryPath = 'coverage/coverage-summary.json';
           const outPath = process.env.GITHUB_STEP_SUMMARY;
           if (!fs.existsSync(summaryPath) || !outPath) process.exit(0);
           const data = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
-          const fmt = (m) => (m ? m.pct.toFixed(2) + '%' : 'n/a');
+          const fmt = (m) => (typeof m?.pct === 'number' ? m.pct.toFixed(2) + '%' : 'n/a');
           const rows = [['total', data.total], ...Object.entries(data).filter(([k]) => k !== 'total').sort(([a], [b]) => a.localeCompare(b))];
-          const root = process.cwd() + '/';
           const lines = [
             '### Test Coverage',
             '',
@@ -67,7 +67,7 @@ jobs:
             ...rows.map(
               ([k, v]) =>
                 '| ' +
-                (k === 'total' ? '**Total**' : '`' + k.replace(root, '') + '`') +
+                (k === 'total' ? '**Total**' : '`' + path.relative(process.cwd(), k) + '`') +
                 ' | ' +
                 fmt(v.lines) +
                 ' | ' +

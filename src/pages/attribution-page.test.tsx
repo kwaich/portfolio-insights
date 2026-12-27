@@ -125,8 +125,11 @@ describe('AttributionPage', () => {
     expect(ticks).toHaveTextContent('Global Equity Index…');
     expect(ticks).toHaveTextContent('D05');
     expect(screen.getByTestId('x-axis-sample')).toHaveTextContent('1.5%');
-    expect(screen.getByTestId('chart-tooltip-content')).toHaveTextContent('Price');
-    expect(screen.getByTestId('chart-tooltip-content')).toHaveTextContent('customKey');
+    const tooltipContent = screen.getByTestId('chart-tooltip-content');
+    expect(tooltipContent).toHaveTextContent('Price');
+    expect(tooltipContent).toHaveTextContent('1.23%');
+    expect(tooltipContent).toHaveTextContent('customKey');
+    expect(tooltipContent).toHaveTextContent('0.50%');
 
     // Table header carries base currency and footer shows Total.
     expect(screen.getByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();

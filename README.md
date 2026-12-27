@@ -10,13 +10,15 @@ pnpm install
 
 # Start development server
 pnpm run dev:server
-# Run unit tests (vitest), the type checker and the format check
+# Run unit tests (vitest), lint, the type checker and the format check
 pnpm test
-pnpm test:watch
 pnpm test:coverage
 pnpm lint
 pnpm run type-check
 pnpm run format:check
+
+# Interactive test watch mode
+pnpm test:watch
 
 # Build for production
 pnpm run build
