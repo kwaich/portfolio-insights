@@ -47,13 +47,16 @@ class PageErrorBoundary extends Component<{ children: ReactNode }, { errorMessag
 // without booting the addon; this component only runs when the route is first
 // visited. The QueryClientProvider reuses this addon's isolated cache across
 // route navigations; invalidations/refetches are bridged to the host.
-const AddonRoute = () => (
-  <QueryClientProvider client={addonCtx!.api.query.getClient() as QueryClient}>
-    <PageErrorBoundary>
-      <AttributionPage ctx={addonCtx!} />
-    </PageErrorBoundary>
-  </QueryClientProvider>
-);
+const AddonRoute = () => {
+  if (!addonCtx) return null;
+  return (
+    <QueryClientProvider client={addonCtx.api.query.getClient() as QueryClient}>
+      <PageErrorBoundary>
+        <AttributionPage ctx={addonCtx} />
+      </PageErrorBoundary>
+    </QueryClientProvider>
+  );
+};
 
 const enable: AddonEnableFunction = (ctx) => {
   addonCtx = ctx;

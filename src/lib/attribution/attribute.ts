@@ -29,6 +29,137 @@ interface Line {
 }
 
 const INBOUND = new Set(['DEPOSIT', 'TRANSFER_IN']);
+const BUY_CLOSE_SUBTYPES = new Set([
+  'BTC',
+  'BUY_TO_CLOSE',
+  'BUY_CLOSE',
+  'CLOSE_BUY',
+  'BUY_TO_COVER',
+  'BUY_COVER',
+  'COVER_SHORT',
+  'POSITION_CLOSE',
+]);
+const SELL_OPEN_SUBTYPES = new Set([
+  'STO',
+  'SELL_TO_OPEN',
+  'SELL_OPEN',
+  'OPEN_SELL',
+  'SELL_SHORT',
+  'SHORT_SELL',
+  'SELL_SHORT_TO_OPEN',
+  'POSITION_OPEN',
+]);
+const OPTION_CLOSE_SUBTYPES = new Set(['OPTION_EXPIRY', 'OPTION_EXPIRE', 'OPTION_EXERCISE', 'OPTION_ASSIGNMENT']);
+
+const isReinvestedIncome = (type: string, subtype?: string) =>
+  (type === 'DIVIDEND' && (subtype === 'DRIP' || subtype === 'DIVIDEND_IN_KIND')) || (type === 'INTEREST' && subtype === 'STAKING_REWARD');
+
+const isOptionClose = (type: string, subtype: string | undefined, amount: Decimal) =>
+  type === 'ADJUSTMENT' &&
+  (subtype === 'OPTION_EXPIRY' ||
+    subtype === 'OPTION_EXPIRE' ||
+    ((subtype === 'OPTION_EXERCISE' || subtype === 'OPTION_ASSIGNMENT') && amount.isZero()));
+
+// Mirrors Wealthfolio's `same_instant_rank` (normalize.rs): splits -> openings/inflows ->
+// mid-lifecycle adjustments -> outflows/sells -> option closures (so even unmarked same-day
+// short opens run before OPTION_EXPIRY).
+function sameInstantRank(a: EngineActivity): number {
+  const subtype = normSubtype(a.subtype);
+  switch (a.type) {
+    case 'SPLIT':
+      return 0;
+    case 'DIVIDEND':
+      return subtype === 'RETURN_OF_CAPITAL' ? 2 : 1;
+    case 'DEPOSIT':
+    case 'CREDIT':
+    case 'INTEREST':
+    case 'TRANSFER_IN':
+      return 1;
+    case 'BUY':
+      return subtype && BUY_CLOSE_SUBTYPES.has(subtype) ? 3 : 1;
+    case 'SELL':
+      return subtype && SELL_OPEN_SUBTYPES.has(subtype) ? 1 : 3;
+    case 'ADJUSTMENT':
+      return subtype && OPTION_CLOSE_SUBTYPES.has(subtype) ? 4 : 2;
+    default:
+      return 3;
+  }
+}
+
+function compareActivities(x: EngineActivity, y: EngineActivity): number {
+  return (
+    x.date.localeCompare(y.date) ||
+    (x.timestamp ?? '').localeCompare(y.timestamp ?? '') ||
+    sameInstantRank(x) - sameInstantRank(y) ||
+    (x.createdAt ?? '').localeCompare(y.createdAt ?? '') ||
+    (x.id ?? '').localeCompare(y.id ?? '')
+  );
+}
+
+// Splits are read as Wealthfolio reads them: ratio = amount, else quantity; rows for one asset
+// within a day of each other are one split (e.g. the same split recorded in two accounts).
+function extractSplits(sorted: EngineActivity[], warnings?: string[]) {
+  const splits = new Map<string, { date: string; ratio: Decimal }[]>();
+  for (const a of sorted) {
+    if (a.type !== 'SPLIT' || !a.assetId) continue;
+    const ratio = num(a.amount).gt(0) ? num(a.amount) : num(a.quantity).abs();
+    if (ratio.lte(0)) {
+      warnings?.push(`Ignored split on ${a.date} for ${a.assetId}: no positive ratio`);
+      continue;
+    }
+    const list = splits.get(a.assetId) ?? [];
+    const last = list[list.length - 1];
+    if (!last || diffDays(last.date, a.date) > 1) splits.set(a.assetId, [...list, { date: a.date, ratio }]);
+  }
+  return splits;
+}
+
+const splitFactorOf = (splits: Map<string, { date: string; ratio: Decimal }[]>, assetId: string, date: string) =>
+  (splits.get(assetId) ?? []).filter((s) => s.date > date).reduce((f, s) => f.times(s.ratio), new Decimal(1));
+
+const assetMultiplier = (multipliers: Record<string, string> | undefined, assetId?: string | null) => {
+  const m = num(assetId ? multipliers?.[assetId] : null);
+  return m.gt(0) ? m : new Decimal(1);
+};
+
+/**
+ * Asset ids that are held at `start` or have non-SPLIT activity in `(start, end]`.
+ * Lets the loader skip quote history fetches for positions fully closed before `start`.
+ */
+export function activeAssetIds(activities: EngineActivity[], start: string, end: string, multipliers?: Record<string, string>): string[] {
+  const sorted = activities.filter((a) => a.date <= end).sort(compareActivities);
+  const splits = extractSplits(sorted);
+  const openingQty = new Map<string, Decimal>();
+  const inPeriod = new Set<string>();
+
+  for (const a of sorted) {
+    if (!a.assetId || a.type === 'SPLIT') continue;
+    if (a.date > start) {
+      inPeriod.add(a.assetId);
+      continue;
+    }
+    const q = num(a.quantity).abs().times(assetMultiplier(multipliers, a.assetId));
+    const f = splitFactorOf(splits, a.assetId, a.date);
+    const held = openingQty.get(a.assetId) ?? ZERO;
+    const subtype = normSubtype(a.subtype);
+    const amount = num(a.amount).abs();
+    let dq = ZERO;
+    if (a.type === 'BUY') dq = q.times(f);
+    else if (a.type === 'SELL') dq = q.times(f).neg();
+    else if (isReinvestedIncome(a.type, subtype) && q.gt(0)) dq = q.times(f);
+    else if ((a.type === 'DEPOSIT' || a.type === 'WITHDRAWAL' || a.type === 'TRANSFER_IN' || a.type === 'TRANSFER_OUT') && !q.isZero()) {
+      dq = q.times(f).times(INBOUND.has(a.type) ? 1 : -1);
+    } else if (isOptionClose(a.type, subtype, amount)) {
+      const expired = Decimal.min(!q.isZero() ? q.times(f) : held.abs(), held.abs());
+      dq = expired.times(-held.s);
+    }
+    if (!dq.isZero()) openingQty.set(a.assetId, held.plus(dq));
+  }
+
+  const ids = new Set<string>(inPeriod);
+  for (const [id, qty] of openingQty) if (!qty.isZero()) ids.add(id);
+  return [...ids];
+}
 
 const MINOR_UNIT_DIGITS: Record<string, number> = {
   BIF: 0,
@@ -131,31 +262,13 @@ export function attribute(input: AttributionInput): AttributionResult {
   const n = days.length;
   if (n === 0) throw new Error(`Invalid date range: start (${start}) is after end (${end})`);
   const warnings: string[] = [];
-  const activities = input.activities.filter((a) => a.date <= end);
+  const activities = input.activities.filter((a) => a.date <= end).sort(compareActivities);
 
   // Quantities are expressed in post-split units: a raw quantity on date d is multiplied by
-  // every split ratio dated after d. Splits are read as Wealthfolio reads them: ratio = amount,
-  // else quantity; rows for one asset within a day of each other are one split (e.g. the same
-  // split recorded in two accounts).
-  const splits = new Map<string, { date: string; ratio: Decimal }[]>();
-  for (const a of [...activities].sort((x, y) => x.date.localeCompare(y.date))) {
-    if (a.type !== 'SPLIT' || !a.assetId) continue;
-    const ratio = num(a.amount).gt(0) ? num(a.amount) : num(a.quantity).abs();
-    if (ratio.lte(0)) {
-      warnings.push(`Ignored split on ${a.date} for ${a.assetId}: no positive ratio`);
-      continue;
-    }
-    const list = splits.get(a.assetId) ?? [];
-    const last = list[list.length - 1];
-    if (!last || diffDays(last.date, a.date) > 1) splits.set(a.assetId, [...list, { date: a.date, ratio }]);
-  }
-  const splitFactor = (assetId: string, date: string) =>
-    (splits.get(assetId) ?? []).filter((s) => s.date > date).reduce((f, s) => f.times(s.ratio), new Decimal(1));
-
-  const multiplier = (assetId?: string | null) => {
-    const m = num(assetId ? input.multipliers?.[assetId] : null);
-    return m.gt(0) ? m : new Decimal(1);
-  };
+  // every split ratio dated after d.
+  const splits = extractSplits(activities, warnings);
+  const splitFactor = (assetId: string, date: string) => splitFactorOf(splits, assetId, date);
+  const multiplier = (assetId?: string | null) => assetMultiplier(input.multipliers, assetId);
 
   const lines = new Map<string, Line>();
   const getLine = (kind: Line['kind'], id: string, currency: string) => {
@@ -165,8 +278,8 @@ export function attribute(input: AttributionInput): AttributionResult {
   };
 
   const ignored = new Map<string, number>();
-  // In date order, so an option expiry knows the position it closes.
-  for (const a of [...activities].sort((x, y) => x.date.localeCompare(y.date))) bookActivity(a);
+  // In deterministic same-day order, so openings precede closings and option expiries.
+  for (const a of activities) bookActivity(a);
 
   // Cash follows Wealthfolio's portfolio engine: `amount` is the final cash (fees/taxes included);
   // only when it is missing do we derive it from quantity × price ± charges.
@@ -174,7 +287,9 @@ export function attribute(input: AttributionInput): AttributionResult {
     const ccy = a.currency;
     const add = (l: Line, ev: Omit<Ev, 'date' | 'ccy'> & { ccy?: string }) => l.events.push({ date: a.date, ccy, ...ev });
     const cash = (c = ccy) => getLine('cash', c, c);
-    const asset = a.assetId ? getLine('asset', a.assetId, input.quotes[a.assetId]?.currency ?? ccy) : undefined;
+    const quote = a.assetId ? input.quotes[a.assetId] : undefined;
+    // Ignore empty quote entries so minor-unit quote currencies (e.g. GBp) don't distort trade-currency fallbacks.
+    const asset = a.assetId ? getLine('asset', a.assetId, quote && quote.points.length > 0 ? quote.currency : ccy) : undefined;
     const q = num(a.quantity).abs().times(multiplier(a.assetId));
     const p = num(a.unitPrice).abs();
     const hasAmount = a.amount != null && a.amount !== '';
@@ -202,7 +317,7 @@ export function attribute(input: AttributionInput): AttributionResult {
         }
         add(asset, { dq: q.times(f).times(sign), kind: 'flow', amount: value.times(sign), ccy: cashCcy });
         add(cash(cashCcy), { dq: value.times(-sign), kind: 'flow', amount: value.times(-sign), ccy: cashCcy });
-        if (a.unitPrice) asset.tradePrices.push({ date: a.date, value: p.div(f).toString() });
+        if (p.gt(0) && ccy === asset.currency) asset.tradePrices.push({ date: a.date, value: p.div(f).toString() });
         return;
       }
       case 'DIVIDEND':
@@ -215,17 +330,14 @@ export function attribute(input: AttributionInput): AttributionResult {
           return;
         }
         // Reinvested income (DRIP / DIVIDEND_IN_KIND / STAKING_REWARD): retained on the holding, cash-neutral.
-        if (
-          asset &&
-          q.gt(0) &&
-          ((a.type === 'DIVIDEND' && (subtype === 'DRIP' || subtype === 'DIVIDEND_IN_KIND')) ||
-            (a.type === 'INTEREST' && subtype === 'STAKING_REWARD'))
-        ) {
+        if (asset && q.gt(0) && isReinvestedIncome(a.type, subtype)) {
           const f = splitFactor(asset.id, a.date);
           const net = hasAmount ? amount : p.gt(0) ? q.times(p).minus(costs) : undefined;
           add(asset, { dq: q.times(f), kind: 'income', amount: net });
-          if (p.gt(0)) asset.tradePrices.push({ date: a.date, value: p.div(f).toString() });
-          else if (net?.gt(0)) asset.tradePrices.push({ date: a.date, value: net.div(q.times(f)).toString() });
+          if (ccy === asset.currency) {
+            if (p.gt(0)) asset.tradePrices.push({ date: a.date, value: p.div(f).toString() });
+            else if (net?.gt(0)) asset.tradePrices.push({ date: a.date, value: net.div(q.times(f)).toString() });
+          }
           return;
         }
         if (a.type === 'DIVIDEND' && subtype === 'RETURN_OF_CAPITAL' && asset) {
@@ -249,6 +361,9 @@ export function attribute(input: AttributionInput): AttributionResult {
       case 'WITHDRAWAL':
       case 'TRANSFER_IN':
       case 'TRANSFER_OUT': {
+        // Transfers stay marked `external: true`: matching same-day legs across tracked accounts cancel
+        // to zero in `externalFlows`, while single-account views, excluded HOLDINGS counterparties, and
+        // multi-day settlements need `external: true` to reconcile (`ActivityDetails` omits `sourceGroupId`).
         const sign = INBOUND.has(a.type) ? 1 : -1;
         if (asset && !q.isZero()) {
           add(asset, { dq: q.times(splitFactor(asset.id, a.date)).times(sign), kind: 'flow', external: true });
@@ -266,12 +381,7 @@ export function attribute(input: AttributionInput): AttributionResult {
       case 'SPLIT':
         return;
       case 'ADJUSTMENT':
-        if (
-          asset &&
-          (subtype === 'OPTION_EXPIRY' ||
-            subtype === 'OPTION_EXPIRE' ||
-            ((subtype === 'OPTION_EXERCISE' || subtype === 'OPTION_ASSIGNMENT') && amount.isZero()))
-        ) {
+        if (asset && isOptionClose(a.type, subtype, amount)) {
           // Like Wealthfolio: the position (long or short) shrinks toward zero with no proceeds,
           // so the value lost at expiry/zero-cash exercise lands in the price effect.
           const held = sum(asset.events.map((e) => e.dq));

@@ -496,4 +496,93 @@ describe('AttributionPage', () => {
       expect(api.toast.success).toHaveBeenCalledWith('GAPX: prices updated.');
     });
   });
+
+  it('styles ContributionChart Y-axis ticks for dark mode', async () => {
+    renderPage(seedStandardPortfolio);
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    const texts = screen.getByTestId('y-axis-ticks').querySelectorAll('text');
+    expect(texts.length).toBeGreaterThan(0);
+    for (const el of texts) {
+      expect(el).toHaveClass('fill-muted-foreground');
+    }
+  });
+
+  it('prevents slow storage.get from overwriting user edits and persists deleted-account reset', async () => {
+    const user = userEvent.setup();
+    let resolveStorage!: (v: string | null) => void;
+    const slow = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockReturnValue(
+        new Promise((r) => {
+          resolveStorage = r;
+        }),
+      );
+    });
+
+    await user.click(screen.getByRole('radio', { name: '1M' }));
+    resolveStorage(JSON.stringify({ period: '1Y', accountId: 'a1' }));
+    expect(await screen.findByText('2026-02-20 → 2026-03-20')).toBeInTheDocument();
+    slow.unmount();
+
+    // Deleted account resets to 'all' and persists that reset on the next pref change.
+    const deleted = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountId: 'gone' }));
+    });
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Account')).toHaveValue('all');
+    await user.click(screen.getByRole('radio', { name: '1M' }));
+    expect(deleted.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountId":"all"'));
+    deleted.unmount();
+  });
+
+  it('refreshes today on window focus and respects settings.timezone', async () => {
+    renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD', timezone: 'Asia/Singapore' }));
+    });
+    expect(await screen.findByText('2025-12-31 → 2026-03-20')).toBeInTheDocument();
+
+    // Advance past midnight and dispatch focus -> end date refreshes.
+    vi.setSystemTime(new Date('2026-03-21T01:00:00Z'));
+    fireEvent(window, new Event('focus'));
+    expect(await screen.findByText('2025-12-31 → 2026-03-21')).toBeInTheDocument();
+  });
+
+  it('aborts in-flight resyncPrices on unmount without showing an error toast', async () => {
+    const user = userEvent.setup();
+    const unlistenComplete = vi.fn();
+    const unlistenError = vi.fn();
+    const page = renderPage((deps) => {
+      deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+      deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+      deps.api.activities.getAll.mockResolvedValue([
+        makeActivity({
+          accountId: 'a1',
+          date: new Date(2025, 11, 31),
+          activityType: 'BUY',
+          assetId: 'GAP',
+          assetSymbol: 'GAPX',
+          quantity: '10',
+          unitPrice: '10',
+          currency: 'SGD',
+        }),
+      ]);
+      deps.api.quotes.getHistory.mockResolvedValue([
+        makeQuote({ assetId: 'GAP', timestamp: '2025-12-31T00:00:00Z', close: 10, currency: 'SGD' }),
+      ]);
+      deps.api.events.portfolio.onUpdateComplete.mockResolvedValue(unlistenComplete);
+      deps.api.events.portfolio.onUpdateError.mockResolvedValue(unlistenError);
+      deps.api.market.sync.mockResolvedValue(undefined);
+    });
+
+    expect(await screen.findByText('Missing prices (1 holding)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Re-sync prices' }));
+    await waitFor(() => expect(page.api.market.sync).toHaveBeenCalledTimes(1));
+
+    page.unmount();
+    expect(unlistenComplete).toHaveBeenCalledTimes(1);
+    expect(unlistenError).toHaveBeenCalledTimes(1);
+    expect(page.api.toast.error).not.toHaveBeenCalled();
+  });
 });

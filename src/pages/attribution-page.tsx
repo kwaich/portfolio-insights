@@ -45,10 +45,10 @@ import {
 import { format, isValid, parseISO } from 'date-fns';
 import type Decimal from 'decimal.js';
 import { AlertTriangle, ArrowDown, ArrowUp } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { attribute } from '../lib/attribution/attribute';
 import type { Components, LineResult } from '../lib/attribution/types';
-import { loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
+import { calendarDay, loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
 import { isPeriod, periodRange, type Period } from '../lib/period';
 
 const PREFS_KEY = 'ui.prefs';
@@ -126,45 +126,80 @@ const signClass = (d: Decimal) => {
   return r.gt(0) ? 'text-success' : r.lt(0) ? 'text-destructive' : '';
 };
 
+function useCalendarToday(timeZone?: string): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const refresh = () => setNow(new Date());
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+  const dayKey = calendarDay(now, timeZone);
+  return useMemo(() => parseISO(dayKey), [dayKey]);
+}
+
 function usePrefs(ctx: AddonContext) {
   const [prefs, setPrefs] = useState<Prefs | null>(null);
+  const prefsRef = useRef<Prefs | null>(null);
+  const dirtyRef = useRef(false);
   useEffect(() => {
+    let cancelled = false;
     ctx.api.storage
       .get(PREFS_KEY)
       .then((v) => {
+        if (cancelled || dirtyRef.current) return;
         const { prefs: parsed, warning } = parsePrefs(v);
         if (warning) ctx.api.logger.warn(warning);
+        prefsRef.current = parsed;
         setPrefs(parsed);
       })
       .catch((e) => {
+        if (cancelled || dirtyRef.current) return;
         ctx.api.logger.warn(`Could not read saved preferences: ${String(e)}`);
+        prefsRef.current = DEFAULT_PREFS;
         setPrefs(DEFAULT_PREFS);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [ctx]);
-  const update = (patch: Partial<Prefs>) => {
-    const next = { ...(prefs ?? DEFAULT_PREFS), ...patch };
-    setPrefs(next);
-    ctx.api.storage.set(PREFS_KEY, JSON.stringify(next)).catch((e) => ctx.api.logger.warn(`Could not save preferences: ${String(e)}`));
-  };
+  const update = useCallback(
+    (patch: Partial<Prefs>) => {
+      dirtyRef.current = true;
+      const next = { ...(prefsRef.current ?? DEFAULT_PREFS), ...patch };
+      prefsRef.current = next;
+      setPrefs(next);
+      ctx.api.storage.set(PREFS_KEY, JSON.stringify(next)).catch((e) => ctx.api.logger.warn(`Could not save preferences: ${String(e)}`));
+    },
+    [ctx],
+  );
   return [prefs, update] as const;
 }
 
 export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   const [prefs, updatePrefs] = usePrefs(ctx);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'contributionPp', desc: true });
-  const today = useMemo(() => new Date(), []);
 
   // Doesn't depend on the saved period or account, so it loads alongside them and survives period changes.
   const base = useQuery({ queryKey: ['portfolio-insights', 'base'], staleTime: 5 * 60_000, queryFn: () => loadBase(ctx.api) });
+  const today = useCalendarToday(base.data?.settings.timezone);
 
   const savedAccountId = prefs?.accountId ?? ALL;
   const effectiveAccountId =
     savedAccountId !== ALL && base.data && !base.data.accounts.some((a) => a.id === savedAccountId) ? ALL : savedAccountId;
+  const savePrefs = (patch: Partial<Prefs>) =>
+    updatePrefs({ ...(effectiveAccountId !== savedAccountId ? { accountId: effectiveAccountId } : {}), ...patch });
   const accountId = prefs && effectiveAccountId !== ALL ? effectiveAccountId : undefined;
   const custom = { from: parseDay(prefs?.from), to: parseDay(prefs?.to) };
   const range = prefs ? periodRange(prefs.period, today, custom) : undefined;
 
-  const reportKey = ['portfolio-insights', 'attribution', accountId ?? ALL, range?.start ?? 'inception', range?.end];
+  const reportKey = useMemo(
+    () => ['portfolio-insights', 'attribution', accountId ?? ALL, range?.start ?? 'inception', range?.end] as const,
+    [accountId, range?.start, range?.end],
+  );
   const queryClient = useQueryClient();
   // Quote history doesn't depend on the period, so keep it across period changes. It sits under
   // the 'attribution' key so that a re-sync's invalidation marks it stale too.
@@ -184,16 +219,34 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     },
   });
 
+  const reportKeyRef = useRef<readonly unknown[]>(reportKey);
+  const namesRef = useRef<Record<string, string>>({});
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    reportKeyRef.current = reportKey;
+  }, [reportKey]);
+  useEffect(() => {
+    namesRef.current = report.data?.names ?? {};
+  }, [report.data]);
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   const loadError = base.error ?? report.error;
 
   const resync = useMutation({
-    mutationFn: (assetId: string) => resyncPrices(ctx.api, assetId),
-    onSuccess: async (_, assetId) => {
+    mutationFn: async (assetId: string) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      await resyncPrices(ctx.api, assetId, controller.signal);
+      return controller;
+    },
+    onSuccess: async (controller, assetId) => {
       // Resolves once active report queries have refetched, so the cache holds the new gaps.
       await queryClient.invalidateQueries({ queryKey: ['portfolio-insights', 'attribution'] });
-      const fresh = queryClient.getQueryData<typeof report.data>(reportKey);
+      if (controller.signal.aborted) return;
+      const fresh = queryClient.getQueryData<typeof report.data>(reportKeyRef.current);
       const line = fresh?.result.lines.find((l) => l.kind === 'asset' && l.id === assetId);
-      const name = fresh?.names[assetId] ?? assetId;
+      const name = fresh?.names[assetId] ?? namesRef.current[assetId] ?? assetId;
       if (line?.gaps.length) {
         const gaps = line.gaps.map((g) => `${g.from} to ${g.to}`).join(', ');
         ctx.api.toast.warning(`${name}: still no prices from ${gaps} after re-sync. The last known price is used.`);
@@ -201,7 +254,10 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
         ctx.api.toast.success(`${name}: prices updated.`);
       }
     },
-    onError: (e) => ctx.api.toast.error(`Price re-sync failed: ${e instanceof Error ? e.message : String(e)}`),
+    onError: (e) => {
+      if (e instanceof Error && e.name === 'AbortError') return;
+      ctx.api.toast.error(`Price re-sync failed: ${e instanceof Error ? e.message : String(e)}`);
+    },
   });
 
   const data = report.data;
@@ -249,21 +305,21 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
             aria-label="Period"
             items={PERIODS}
             value={prefs?.period ?? null}
-            onValueChange={(period) => updatePrefs({ period })}
+            onValueChange={(period) => savePrefs({ period })}
             size="sm"
           />
           {prefs?.period === 'CUSTOM' && (
             <DatePickerWithRange
               date={custom}
               onDateChange={(r) =>
-                updatePrefs({
+                savePrefs({
                   from: r?.from && isValid(r.from) ? format(r.from, 'yyyy-MM-dd') : undefined,
                   to: r?.to && isValid(r.to) ? format(r.to, 'yyyy-MM-dd') : undefined,
                 })
               }
             />
           )}
-          <Select value={effectiveAccountId} onValueChange={(accountId) => updatePrefs({ accountId })}>
+          <Select value={effectiveAccountId} onValueChange={(accountId) => savePrefs({ accountId })}>
             <SelectTrigger className="w-[220px]" aria-label="Account">
               <SelectValue />
             </SelectTrigger>
@@ -537,7 +593,7 @@ function ContributionChart({ lines, nameOf }: { lines: LineResult[]; nameOf: (l:
           axisLine={false}
           // A plain <text> instead of recharts' default tick, which wraps long labels onto two lines.
           tick={({ x, y, payload }: { x: number | string; y: number | string; payload: { value: string } }) => (
-            <text x={x} y={y} dy={4} textAnchor="end" fontSize={12}>
+            <text x={x} y={y} dy={4} textAnchor="end" fontSize={12} className="fill-muted-foreground">
               <title>{payload.value}</title>
               {payload.value.length > 20 ? `${payload.value.slice(0, 19)}…` : payload.value}
             </text>

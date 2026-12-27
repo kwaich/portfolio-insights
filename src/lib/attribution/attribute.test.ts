@@ -1,6 +1,6 @@
 import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
-import { attribute } from './attribute';
+import { activeAssetIds, attribute } from './attribute';
 import { addDays } from './series';
 import type { AttributionInput, AttributionResult, EngineActivity, PricePoint } from './types';
 
@@ -961,6 +961,110 @@ describe('Wealthfolio parity (P0 fixes)', () => {
     });
     expect(line(r, 'cash:EUR').endValue.toNumber()).toBeCloseTo(-2.7, 10); // -1.80 EUR × 1.5
     expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(-5); // -10 buy + 5 sell
+  });
+});
+
+describe('P1 engine fixes', () => {
+  it('orders same-day activities deterministically so openings precede closings and option expiries', () => {
+    const r = run({
+      activities: [
+        // OPTION_EXPIRY listed before same-day BUY and short SELL; SPLIT listed last.
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXPIRY', assetId: 'CALL', quantity: '1' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXPIRY', assetId: 'PUT', quantity: '1' }),
+        act({ date: D1, type: 'BUY', assetId: 'CALL', quantity: '1', unitPrice: '5', currency: 'SGD' }),
+        act({ date: D1, type: 'SELL', assetId: 'PUT', quantity: '1', unitPrice: '3', currency: 'SGD' }),
+        // Same-day SPLIT + BUY + SELL: split scales prior-day lots before same-day sell relieves them.
+        act({ date: D0, type: 'BUY', assetId: 'EQ', quantity: '10', unitPrice: '100', currency: 'SGD' }),
+        act({ date: D1, type: 'SELL', assetId: 'EQ', quantity: '20', unitPrice: '55', currency: 'SGD' }),
+        act({ date: D1, type: 'SPLIT', assetId: 'EQ', amount: '2' }),
+        // Tie-break by timestamp, createdAt, and id when dates and ranks match.
+        act({ date: D1, type: 'DEPOSIT', amount: '10', timestamp: '2026-01-06T09:00:00Z', createdAt: '2026-01-06T09:00:00Z', id: '2' }),
+        act({ date: D1, type: 'DEPOSIT', amount: '10', timestamp: '2026-01-06T08:00:00Z', createdAt: '2026-01-06T08:00:00Z', id: '1' }),
+        act({ date: D1, type: 'BUY', assetId: 'EQ2', quantity: '1', unitPrice: '10', id: 'b', subtype: 'POSITION_CLOSE' }),
+        act({ date: D1, type: 'SELL', assetId: 'EQ2', quantity: '1', unitPrice: '10', id: 'a', subtype: 'POSITION_OPEN' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OTHER', assetId: 'EQ2' }),
+        act({ date: D1, type: 'DIVIDEND', subtype: 'RETURN_OF_CAPITAL', assetId: 'EQ2', amount: '1' }),
+      ],
+      quotes: {
+        CALL: quotes('SGD', [D1, 5]),
+        PUT: quotes('SGD', [D1, 3]),
+        EQ: quotes('SGD', [D0, 50], [D1, 55]),
+        EQ2: quotes('SGD', [D1, 10]),
+      },
+    });
+    expect(line(r, 'asset:CALL').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:CALL').gain.toNumber()).toBe(-5);
+    expect(line(r, 'asset:PUT').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:PUT').gain.toNumber()).toBe(3);
+    expect(line(r, 'asset:EQ').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:EQ').gain.toNumber()).toBe(100);
+    expect(line(r, 'asset:EQ2').endValue.toNumber()).toBe(0);
+  });
+
+  it('activeAssetIds excludes positions fully closed before start and keeps held or in-period assets', () => {
+    const ids = activeAssetIds(
+      [
+        act({ date: '2025-01-01', type: 'BUY', assetId: 'SOLD', quantity: '10' }),
+        act({ date: '2025-02-01', type: 'SPLIT', assetId: 'SOLD', amount: '2' }),
+        act({ date: '2025-03-01', type: 'SELL', assetId: 'SOLD', quantity: '20' }),
+        act({ date: '2025-01-01', type: 'BUY', assetId: 'EXPIRED', quantity: '1' }),
+        act({ date: '2025-06-01', type: 'ADJUSTMENT', subtype: 'OPTION_EXPIRY', assetId: 'EXPIRED', quantity: '1' }),
+        act({ date: '2025-01-01', type: 'BUY', assetId: 'HELD', quantity: '10' }),
+        act({ date: '2025-01-01', type: 'DIVIDEND', subtype: 'DRIP', assetId: 'DRIPPED', quantity: '2' }),
+        act({ date: '2025-01-01', type: 'TRANSFER_IN', assetId: 'XFER_OUT', quantity: '5' }),
+        act({ date: '2025-05-01', type: 'TRANSFER_OUT', assetId: 'XFER_OUT', quantity: '5' }),
+        act({ date: '2025-01-01', type: 'BUY', assetId: 'DIV_IN_PERIOD', quantity: '1' }),
+        act({ date: '2025-02-01', type: 'SELL', assetId: 'DIV_IN_PERIOD', quantity: '1' }),
+        act({ date: '2026-01-06', type: 'DIVIDEND', assetId: 'DIV_IN_PERIOD', amount: '5' }),
+        act({ date: '2026-02-01', type: 'BUY', assetId: 'AFTER_END', quantity: '1' }),
+      ],
+      '2026-01-05',
+      '2026-01-10',
+    );
+    expect(ids.sort()).toEqual(['DIV_IN_PERIOD', 'DRIPPED', 'HELD']);
+  });
+
+  it('ignores empty minor-unit quote entries and currency-mismatched or zero unitPrice tradePrices', () => {
+    const r = run({
+      activities: [
+        // Empty GBp quote entry must NOT make GBP trade fall back to GBp (100x off).
+        act({ date: D0, type: 'BUY', assetId: 'LON', quantity: '10', unitPrice: '2', currency: 'GBP' }),
+        // Foreign-currency trade (EUR) on a USD-quoted asset with no points must not pollute tradePrices.
+        act({ date: D0, type: 'BUY', assetId: 'MIX', quantity: '1', unitPrice: '100', currency: 'USD' }),
+        act({ date: D1, type: 'BUY', assetId: 'MIX', quantity: '1', unitPrice: '500', currency: 'EUR' }),
+        // unitPrice '0' must not push a bogus 0 price.
+        act({ date: D0, type: 'BUY', assetId: 'ZERO_P', quantity: '1', unitPrice: '0', amount: '10', currency: 'SGD' }),
+        act({ date: D1, type: 'BUY', assetId: 'ZERO_P', quantity: '1', unitPrice: '10', currency: 'SGD' }),
+      ],
+      quotes: {
+        LON: { currency: 'GBp', points: [] },
+        MIX: quotes('USD', [D0, 100], [D1, 100]),
+      },
+      fxToBase: {
+        GBP: [{ date: D0, value: 1.7 }],
+        GBp: [{ date: D0, value: 0.017 }],
+        USD: [{ date: D0, value: 1.35 }],
+        EUR: [{ date: D0, value: 1.5 }],
+      },
+    });
+    expect(line(r, 'asset:LON').currency).toBe('GBP');
+    expect(line(r, 'asset:LON').endValue.toNumber()).toBe(34); // 10 × 2 GBP × 1.7
+    expect(line(r, 'asset:ZERO_P').endValue.toNumber()).toBe(20); // valued at 10, not 0
+  });
+
+  it('cancels matching same-day internal transfers in externalFlows and reconciles single-leg view', () => {
+    const legOut = act({ date: D1, type: 'TRANSFER_OUT', amount: '500', currency: 'SGD' });
+    const legIn = act({ date: D1, type: 'TRANSFER_IN', amount: '500', currency: 'SGD' });
+
+    const both = run({
+      activities: [act({ date: D0, type: 'DEPOSIT', amount: '1000' }), legOut, legIn],
+    });
+    expect(both.total.externalFlows.toNumber()).toBe(0);
+    expect(line(both, 'cash:SGD').endValue.toNumber()).toBe(1000);
+
+    const single = run({ activities: [act({ date: D0, type: 'DEPOSIT', amount: '1000' }), legOut] });
+    expect(single.total.externalFlows.toNumber()).toBe(-500);
+    expect(line(single, 'cash:SGD').endValue.toNumber()).toBe(500);
   });
 });
 

@@ -29,6 +29,9 @@ describe('addon entrypoint', () => {
 
     expect(disableCallbacks).toHaveLength(1);
     expect(() => disableCallbacks[0]()).not.toThrow();
+
+    const { container } = render(<Component location={{ pathname: '/addons/portfolio-insights', search: '', hash: '', params: {} }} />);
+    expect(container).toBeEmptyDOMElement();
   });
 
   it('catches render errors in PageErrorBoundary, logs them, handles empty messages, and recovers on Try again', async () => {

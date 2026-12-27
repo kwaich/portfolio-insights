@@ -24,6 +24,10 @@ export interface EngineActivity {
   /** Explicit external-flow flag (from metadata.flow.is_external); overrides CREDIT subtype default. */
   isExternal?: boolean;
   fxRate?: string | null;
+  /** Optional tie-breakers for deterministic same-day activity ordering. */
+  timestamp?: string;
+  createdAt?: string;
+  id?: string;
 }
 
 export interface PricePoint {
