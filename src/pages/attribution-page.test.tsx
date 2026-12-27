@@ -5,8 +5,9 @@ import userEvent from '@testing-library/user-event';
 import Decimal from 'decimal.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as attributeModule from '../lib/attribution/attribute';
+import type { AttributionResult, Components, LineResult } from '../lib/attribution/types';
 import { makeAccount, makeActivity, makeAddonContext, makeAsset, makeQuote, makeSettings } from '../test/factories';
-import { AttributionPage } from './attribution-page';
+import { AttributionPage, fxMoveLabel, niceAxis } from './attribution-page';
 
 vi.mock('../lib/attribution/attribute', { spy: true });
 
@@ -20,6 +21,71 @@ function renderPage(setup?: (deps: ReturnType<typeof makeAddonContext>) => void)
   );
   return { ...deps, ...result };
 }
+
+const D = (n: number | string) => new Decimal(n);
+const ZERO = D(0);
+
+function fakeLine(over: Partial<LineResult> & { id: string }): LineResult {
+  return {
+    key: `${over.kind ?? 'asset'}:${over.id}`,
+    kind: 'asset',
+    currency: 'SGD',
+    gaps: [],
+    startValue: D(100),
+    endValue: D(100),
+    netFlows: ZERO,
+    income: ZERO,
+    priceEffect: ZERO,
+    fxEffect: ZERO,
+    gain: ZERO,
+    contributionPp: ZERO,
+    pricePp: ZERO,
+    fxPp: ZERO,
+    incomePp: ZERO,
+    residual: ZERO,
+    reconciled: true,
+    ...over,
+  };
+}
+
+function fakeResult(lines: LineResult[], total: Partial<Components> = {}): AttributionResult {
+  return {
+    baseCurrency: 'SGD',
+    start: '2025-12-31',
+    end: '2026-03-20',
+    lines,
+    total: {
+      startValue: D(1000),
+      endValue: D(1000),
+      netFlows: ZERO,
+      externalFlows: ZERO,
+      income: ZERO,
+      priceEffect: ZERO,
+      fxEffect: ZERO,
+      gain: ZERO,
+      contributionPp: ZERO,
+      pricePp: ZERO,
+      fxPp: ZERO,
+      incomePp: ZERO,
+      residual: ZERO,
+      reconciled: true,
+      ...total,
+    },
+    averageCapital: D(1000),
+    fxGaps: {},
+    warnings: [],
+  };
+}
+
+const rowOf = (name: string) => within(screen.getByRole('table').querySelector('tbody')!).getByText(name).closest('tr')!;
+const cellsOf = (row: HTMLElement) => Array.from(row.querySelectorAll('td'));
+// td indexes: 0 Holding, 1 Start, 2 End, 3 Net flows, 4 Income, 5 Price effect, 6 FX effect, 7 Total gain, 8 Contribution
+// Summary amounts are base-currency formatted (whitespace normalised the way Testing Library normalises text).
+const sgd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'SGD', signDisplay: 'exceptZero' });
+const sgdText = (n: number) => sgd.format(n).replace(/\s+/g, ' ');
+const INCOME = 4;
+const PRICE = 5;
+const FX = 6;
 
 function seedStandardPortfolio(deps: ReturnType<typeof makeAddonContext>) {
   const mainAcct = makeAccount({ id: 'a1', name: 'Main Brokerage', trackingMode: 'TRANSACTIONS' });
@@ -708,5 +774,272 @@ describe('AttributionPage', () => {
     expect(tooltips).toHaveLength(2);
     expect(tooltips[0]).toHaveTextContent(/Total gain ÷ average daily portfolio value/);
     expect(tooltips[1]).toHaveTextContent(/Time-weighted return/);
+  });
+  describe('UI polish', () => {
+    it('shows a Price / FX / Income breakdown strip in Summary, coloured by rounded display value, next to the FX headline', async () => {
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+        fakeResult([fakeLine({ id: 'EQ', priceEffect: D(1280), pricePp: D('10.5') })], {
+          priceEffect: D(1280),
+          pricePp: D('10.5'),
+          fxEffect: D(-300),
+          fxPp: D('-2.46'),
+          income: D('0.004'), // rounds to 0.00
+          incomePp: D('0.004'),
+        }),
+      );
+      renderPage(seedStandardPortfolio);
+
+      // The plain-language headline stays.
+      expect(await screen.findByText('Currency moves contributed -2.46% this period.')).toBeInTheDocument();
+
+      const items = within(screen.getByRole('list', { name: 'Return breakdown' })).getAllByRole('listitem');
+      expect(items).toHaveLength(3);
+      expect(items.map((li) => li.firstElementChild?.textContent)).toEqual(['Price', 'FX', 'Income']);
+
+      const [price, fx, income] = items;
+      expect(within(price).getByText(sgdText(1280))).toHaveClass('text-success');
+      expect(within(price).getByText('+10.50%')).toHaveClass('text-success');
+      expect(within(fx).getByText(sgdText(-300))).toHaveClass('text-destructive');
+      expect(within(fx).getByText('-2.46%')).toHaveClass('text-destructive');
+      for (const el of [within(income).getByText(sgdText(0)), within(income).getByText('0.00%')]) {
+        expect(el).not.toHaveClass('text-success');
+        expect(el).not.toHaveClass('text-destructive');
+        expect(el).toHaveClass('text-muted-foreground');
+      }
+    });
+
+    it('shows – for uncomputable breakdown percentages', async () => {
+      renderPage((deps) => {
+        deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+        deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+        deps.api.activities.getAll.mockResolvedValue([]);
+      });
+      expect(await screen.findByText(/No capital was invested/)).toBeInTheDocument();
+      const items = within(screen.getByRole('list', { name: 'Return breakdown' })).getAllByRole('listitem');
+      for (const li of items) expect(within(li).getByText('–')).toBeInTheDocument();
+    });
+
+    it('mutes rounded-zero cells and uses – (with an sr-only label) for structurally non-applicable components', async () => {
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+        fakeResult(
+          [
+            fakeLine({ id: 'BASE_EQ', priceEffect: D(500), pricePp: D(4), gain: D(500), contributionPp: D(4) }),
+            fakeLine({
+              id: 'FOR_EQ',
+              currency: 'USD',
+              fxEffect: D(-300),
+              fxPp: D('-2.4'),
+              priceEffect: D('0.004'), // rounds to 0.00
+              pricePp: D('0.004'),
+              gain: D('-299.996'),
+              contributionPp: D('-2.4'),
+            }),
+            fakeLine({ id: 'SGD', kind: 'cash', currency: 'SGD' }),
+            // Non-zero values on an "N/A" component are never hidden behind a dash.
+            fakeLine({ id: 'USD', kind: 'cash', currency: 'USD', fxEffect: D(-10), fxPp: D('-0.1'), income: D(5), incomePp: D('0.05') }),
+          ],
+          { priceEffect: D(500), pricePp: D(4), fxEffect: D(-310), fxPp: D('-3.1'), income: D(5), incomePp: D('0.05') },
+        ),
+      );
+      renderPage(seedStandardPortfolio);
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+      // Base-currency holding: FX effect is N/A; zero income is muted, incl. its % line.
+      const base = cellsOf(rowOf('BASE_EQ'));
+      expect(base[FX]).toHaveTextContent('–');
+      expect(within(base[FX]).getByText('Not applicable')).toHaveClass('sr-only');
+      expect(base[FX]).toHaveClass('text-muted-foreground');
+      expect(base[PRICE]).toHaveTextContent('+500.00');
+      expect(base[PRICE]).toHaveClass('text-success');
+      expect(base[INCOME]).toHaveTextContent('0.00');
+      expect(base[INCOME]).not.toHaveTextContent('–');
+      expect(base[INCOME]).toHaveClass('text-muted-foreground');
+      expect(base[INCOME].querySelector('div')).toHaveClass('text-muted-foreground');
+
+      // Foreign holding: FX is real; a price effect that rounds to 0.00 / 0.00% is muted, not coloured.
+      const foreign = cellsOf(rowOf('FOR_EQ'));
+      expect(foreign[FX]).toHaveTextContent('-300.00');
+      expect(foreign[FX]).toHaveClass('text-destructive');
+      expect(foreign[PRICE]).toHaveClass('text-muted-foreground');
+      expect(foreign[PRICE]).not.toHaveClass('text-destructive');
+      expect(foreign[PRICE]).not.toHaveClass('text-success');
+      expect(foreign[PRICE].querySelector('div')).toHaveTextContent('0.00%');
+      expect(foreign[PRICE].querySelector('div')).toHaveClass('text-muted-foreground');
+
+      // Base-currency cash: Price, FX and Income are all N/A, and it gets no FX tooltip.
+      expect(within(rowOf('Cash SGD')).queryByRole('tooltip')).not.toBeInTheDocument();
+      const baseCash = cellsOf(rowOf('Cash SGD'));
+      for (const i of [INCOME, PRICE, FX]) expect(baseCash[i]).toHaveTextContent('–');
+      expect(baseCash[7]).toHaveClass('text-muted-foreground'); // zero gain
+
+      // Foreign cash: Price is N/A; real FX and (non-zero) income still show.
+      const foreignCash = cellsOf(rowOf('Cash USD'));
+      expect(foreignCash[PRICE]).toHaveTextContent('–');
+      expect(foreignCash[FX]).toHaveTextContent('-10.00');
+      expect(foreignCash[INCOME]).toHaveTextContent('+5.00');
+      expect(foreignCash[INCOME]).not.toHaveTextContent('–');
+
+      // The Total row never uses N/A dashes.
+      const footer = screen.getByRole('table').querySelector('tfoot')!;
+      expect(within(footer).queryByText('Not applicable')).not.toBeInTheDocument();
+      expect(footer).toHaveTextContent('Total');
+    });
+
+    it('shows the period FX move in an accessible tooltip on foreign holding currency badges only', async () => {
+      renderPage(seedStandardPortfolio);
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+      const foreign = rowOf('Global Equity Index Fund Class A');
+      const badge = within(foreign).getByRole('button', { name: 'USD' });
+      expect(badge).toBeEnabled();
+      expect(badge).not.toHaveAttribute('tabindex', '-1');
+      badge.focus();
+      expect(badge).toHaveFocus();
+      // 1.35 on 2025-12-31 → 1.3 on 2026-03-20 (units of base per 1 USD): −3.70%.
+      expect(within(foreign).getByRole('tooltip')).toHaveTextContent('USD / SGD: 1.35 → 1.3 (−3.70%)');
+
+      // Base-currency holdings and cash get no badge or tooltip.
+      expect(within(rowOf('D05')).queryByRole('tooltip')).not.toBeInTheDocument();
+      expect(within(rowOf('D05')).queryByRole('button')).not.toBeInTheDocument();
+      expect(within(screen.getByRole('table')).getAllByRole('tooltip')).toHaveLength(1);
+    });
+
+    it('shows the FX move on foreign cash lines too', async () => {
+      renderPage((deps) => {
+        seedStandardPortfolio(deps);
+        deps.api.activities.getAll.mockResolvedValue([
+          makeActivity({
+            accountId: 'a1',
+            date: new Date(2025, 11, 31),
+            activityType: 'DEPOSIT',
+            assetId: '$CASH-USD',
+            amount: '1000',
+            currency: 'USD',
+            accountCurrency: 'SGD',
+          }),
+        ]);
+      });
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      const cash = rowOf('Cash USD');
+      expect(within(cash).getByRole('button', { name: 'USD' })).toBeInTheDocument();
+      expect(within(cash).getByRole('tooltip')).toHaveTextContent('USD / SGD: 1.35 → 1.3 (−3.70%)');
+    });
+
+    it('carries the last rate forward (like the engine) when the exact start/end day has none', async () => {
+      const gapDays = new Set(['2025-12-31', '2026-03-20']); // start and end both missing
+      renderPage((deps) => {
+        seedStandardPortfolio(deps);
+        deps.api.exchangeRates.getRatesForDates.mockImplementation(async (pairs) =>
+          pairs.map((p) =>
+            gapDays.has(p.date) ? { ...p, rate: null, error: 'no rate' } : { ...p, rate: p.date >= '2026-03-01' ? 1.3 : 1.35, error: null },
+          ),
+        );
+      });
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      const foreign = rowOf('Global Equity Index Fund Class A');
+      expect(within(foreign).getByRole('tooltip')).toHaveTextContent('USD / SGD: 1.35 → 1.3 (−3.70%)');
+    });
+
+    describe('fxMoveLabel', () => {
+      const series = {
+        JPY: [
+          { date: '2026-01-02', value: '0.00675' },
+          { date: '2026-03-20', value: 0.00612 },
+        ],
+      };
+      it('formats the move with a true minus sign', () => {
+        expect(fxMoveLabel(series, 'JPY', 'USD', '2026-01-02', '2026-03-20')).toBe('JPY / USD: 0.00675 → 0.00612 (−9.33%)');
+      });
+      it('back-fills before the first point and carries forward after the last', () => {
+        expect(fxMoveLabel(series, 'JPY', 'USD', '2026-01-01', '2026-04-01')).toBe('JPY / USD: 0.00675 → 0.00612 (−9.33%)');
+      });
+      it('returns null for unknown currencies, empty series and non-positive rates', () => {
+        expect(fxMoveLabel(series, 'EUR', 'USD', '2026-01-02', '2026-03-20')).toBeNull();
+        expect(fxMoveLabel({ EUR: [] }, 'EUR', 'USD', '2026-01-02', '2026-03-20')).toBeNull();
+        expect(fxMoveLabel({ EUR: [{ date: '2026-01-02', value: 0 }] }, 'EUR', 'USD', '2026-01-02', '2026-03-20')).toBeNull();
+      });
+    });
+
+    describe('niceAxis', () => {
+      it.each([
+        [0, 0, [0, 1]],
+        [-3, 7, [-4, 8]],
+        [-1.2, 0, [-1.25, 0]],
+        [0, 0.003, [0, 0.003]],
+        [0, 1e12, [0, 1e12]],
+      ])('spans %d..%d with 0 as a tick', (min, max, domain) => {
+        const axis = niceAxis(min, max);
+        expect(axis.domain).toEqual(domain);
+        expect(axis.ticks).toContain(0);
+        expect(axis.ticks.length).toBeGreaterThanOrEqual(2);
+        expect(axis.ticks.length).toBeLessThanOrEqual(8);
+        expect(axis.domain[0]).toBeLessThanOrEqual(min);
+        expect(axis.domain[1]).toBeGreaterThanOrEqual(max);
+      });
+    });
+
+    it('keeps the Holding column sticky for horizontal scroll', async () => {
+      renderPage(seedStandardPortfolio);
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      const table = screen.getByRole('table');
+      const sticky = [
+        screen.getByRole('columnheader', { name: 'Holding' }),
+        ...Array.from(table.querySelectorAll('tbody tr')).map((r) => r.querySelector('td')!),
+        table.querySelector('tfoot td')!,
+      ];
+      for (const el of sticky) {
+        expect(el).toHaveClass('sticky');
+        expect(el).toHaveClass('left-0');
+        expect(el.className).toMatch(/\bbg-(card|muted)\b/);
+      }
+      expect(sticky[0]).toHaveClass('bg-card');
+      expect(sticky[1]).toHaveClass('bg-card');
+    });
+
+    it('orders the chart legend Price, FX, Income, and tightens row height', async () => {
+      const lines = Array.from({ length: 6 }, (_, i) =>
+        fakeLine({ id: `L${i}`, contributionPp: D(i), pricePp: D(i), priceEffect: D(i), gain: D(i) }),
+      );
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(fakeResult(lines, { contributionPp: D(15), pricePp: D(15) }));
+      renderPage(seedStandardPortfolio);
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+      expect(screen.getByTestId('chart-legend')).toHaveAttribute('data-legend-order', 'price,fx,income');
+      expect(screen.getByTestId('contribution-chart')).toHaveStyle({ height: `${6 * 26 + 60}px` });
+    });
+
+    it('fits the X axis domain and ticks to the stacked bars', async () => {
+      const axis = () => {
+        const el = screen.getByTestId('x-axis-sample');
+        return {
+          domain: JSON.parse(el.getAttribute('data-domain')!) as number[],
+          ticks: JSON.parse(el.getAttribute('data-ticks')!) as number[],
+        };
+      };
+
+      // Mixed signs: positives stack to 1.2, negatives to -0.3 → one nice step (0.5) beyond each end.
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+        fakeResult([fakeLine({ id: 'MIX', pricePp: D('1.2'), fxPp: D('-0.3'), contributionPp: D('0.9') })], { contributionPp: D('0.9') }),
+      );
+      const mixed = renderPage(seedStandardPortfolio);
+      await screen.findByTestId('x-axis-sample');
+      expect(axis()).toEqual({ domain: [-0.5, 1.5], ticks: [-0.5, 0, 0.5, 1, 1.5] });
+      mixed.unmount();
+
+      // Positive only: no empty left half, and the right edge sits right after the longest bar.
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+        fakeResult([fakeLine({ id: 'POS', pricePp: D('1.23'), contributionPp: D('1.23') })], { contributionPp: D('1.23') }),
+      );
+      const positive = renderPage(seedStandardPortfolio);
+      await screen.findByTestId('x-axis-sample');
+      expect(axis()).toEqual({ domain: [0, 1.25], ticks: [0, 0.25, 0.5, 0.75, 1, 1.25] });
+      positive.unmount();
+
+      // All zero still yields a usable axis.
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(fakeResult([fakeLine({ id: 'NIL' })]));
+      renderPage(seedStandardPortfolio);
+      await screen.findByTestId('x-axis-sample');
+      expect(axis().domain).toEqual([0, 1]);
+    });
   });
 });

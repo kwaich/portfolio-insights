@@ -40,9 +40,18 @@ export function BarChart({
   );
 }
 
-export function XAxis({ tickFormatter }: { type?: string; tickFormatter?: (v: number) => string }) {
+export function XAxis({
+  tickFormatter,
+  domain,
+  ticks,
+}: {
+  type?: string;
+  domain?: [number, number];
+  ticks?: number[];
+  tickFormatter?: (v: number) => string;
+}) {
   return tickFormatter ? (
-    <span data-testid="x-axis-sample">
+    <span data-testid="x-axis-sample" data-domain={JSON.stringify(domain ?? null)} data-ticks={JSON.stringify(ticks ?? null)}>
       {tickFormatter(1.5)} {tickFormatter(-0.01)}
     </span>
   ) : null;
@@ -85,8 +94,28 @@ export function ChartTooltipContent({ formatter }: { formatter?: (value: unknown
   );
 }
 
-export function ChartLegend({ content }: { content?: ReactNode }) {
-  return <div data-testid="chart-legend">{content}</div>;
+type LegendItem = { dataKey: string; value: string };
+
+/** Emulates recharts' Legend ordering: alphabetical by default, `itemSorter` overrides, `null` keeps bar order. */
+export function ChartLegend({
+  content,
+  itemSorter,
+}: {
+  content?: ReactNode;
+  itemSorter?: 'value' | 'dataKey' | ((item: LegendItem) => number | string) | null;
+}) {
+  const items: LegendItem[] = ['price', 'fx', 'income'].map((k) => ({ dataKey: k, value: k }));
+  let ordered = [...items].sort((a, b) => a.value.localeCompare(b.value));
+  if (itemSorter === null) ordered = items;
+  else if (typeof itemSorter === 'function') {
+    const sorter = itemSorter;
+    ordered = [...items].sort((a, b) => (sorter(a) < sorter(b) ? -1 : sorter(a) > sorter(b) ? 1 : 0));
+  }
+  return (
+    <div data-testid="chart-legend" data-legend-order={ordered.map((i) => i.dataKey).join(',')}>
+      {content}
+    </div>
+  );
 }
 
 export function ChartLegendContent() {
