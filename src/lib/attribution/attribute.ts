@@ -86,13 +86,15 @@ function sameInstantRank(a: EngineActivity): number {
   }
 }
 
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 function compareActivities(x: EngineActivity, y: EngineActivity): number {
   return (
-    x.date.localeCompare(y.date) ||
-    (x.timestamp ?? '').localeCompare(y.timestamp ?? '') ||
+    cmp(x.date, y.date) ||
+    cmp(x.timestamp ?? '', y.timestamp ?? '') ||
     sameInstantRank(x) - sameInstantRank(y) ||
-    (x.createdAt ?? '').localeCompare(y.createdAt ?? '') ||
-    (x.id ?? '').localeCompare(y.id ?? '')
+    cmp(x.createdAt ?? '', y.createdAt ?? '') ||
+    cmp(x.id ?? '', y.id ?? '')
   );
 }
 
@@ -414,6 +416,17 @@ export function attribute(input: AttributionInput): AttributionResult {
   const raw: (Omit<LineResult, 'contributionPp' | 'pricePp' | 'fxPp' | 'incomePp'> & { paidOut: Decimal })[] = [];
 
   for (const [key, l] of lines) {
+    let q = ZERO;
+    const byDay = new Map<number, Ev[]>();
+    for (const ev of l.events) {
+      if (ev.date <= start) q = q.plus(ev.dq);
+      else {
+        const i = diffDays(start, ev.date);
+        byDay.set(i, [...(byDay.get(i) ?? []), ev]);
+      }
+    }
+    if (q.isZero() && byDay.size === 0) continue;
+
     const X = fx(l.currency).values;
     let P = ones;
     let gaps: Gap[] = [];
@@ -424,16 +437,6 @@ export function attribute(input: AttributionInput): AttributionResult {
       if (!filled) warnings.push(`No prices for ${l.id}; valued at 0`);
       P = filled?.values ?? Array<Decimal>(n).fill(ZERO);
       gaps = filled?.gaps ?? [];
-    }
-
-    let q = ZERO;
-    const byDay = new Map<number, Ev[]>();
-    for (const ev of l.events) {
-      if (ev.date <= start) q = q.plus(ev.dq);
-      else {
-        const i = diffDays(start, ev.date);
-        byDay.set(i, [...(byDay.get(i) ?? []), ev]);
-      }
     }
 
     const held = Array<boolean>(n).fill(false); // end-of-day quantity ≠ 0

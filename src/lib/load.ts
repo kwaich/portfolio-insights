@@ -41,10 +41,16 @@ export function calendarDay(d: Date | string, timeZone?: string): string {
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const i = next++;
-      results[i] = await fn(items[i]);
+      try {
+        results[i] = await fn(items[i]);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
@@ -184,9 +190,9 @@ export async function loadAttributionInput(
   const quotes: AttributionInput['quotes'] = {};
   assetIds.forEach((id, i) => {
     const valid = histories[i]
-      .map((q) => ({ date: q.timestamp.slice(0, 10), value: q.close, currency: q.currency }))
+      .map((q) => ({ date: q.timestamp.slice(0, 10), timestamp: q.timestamp, value: q.close, currency: q.currency }))
       .filter((p) => p.date <= opts.end)
-      .sort((x, y) => x.date.localeCompare(y.date));
+      .sort((x, y) => x.timestamp.localeCompare(y.timestamp));
     if (valid.length === 0) return;
     quotes[id] = {
       currency: valid[valid.length - 1].currency,
@@ -249,7 +255,13 @@ export async function resyncPrices(api: HostAPI, assetId: string, signal?: Abort
   let settled = false;
   const unlisteners: UnlistenFn[] = [];
   const cleanup = () => {
-    for (const u of unlisteners.splice(0)) u();
+    for (const u of unlisteners.splice(0)) {
+      try {
+        u();
+      } catch {
+        // Ignore listener teardown errors so remaining unlisteners and settlement still run.
+      }
+    }
   };
   await new Promise<void>((resolve, reject) => {
     const onAbort = () => finish(() => reject(makeAbortError()));
@@ -268,14 +280,18 @@ export async function resyncPrices(api: HostAPI, assetId: string, signal?: Abort
       });
     const timer = setTimeout(() => finish(() => reject(new Error('Wealthfolio did not finish the price sync in time'))), SYNC_TIMEOUT_MS);
     signal?.addEventListener('abort', onAbort, { once: true });
-    Promise.all([
-      subscribe(api.events.portfolio.onUpdateComplete(() => finish(resolve))),
-      subscribe(api.events.portfolio.onUpdateError<unknown>((e) => finish(() => reject(new Error(String(e.payload)))))),
-    ])
-      .then(() => {
-        if (settled) return;
-        return api.market.sync([assetId], true);
-      })
-      .catch((e: unknown) => finish(() => reject(e)));
+    try {
+      Promise.all([
+        subscribe(api.events.portfolio.onUpdateComplete(() => finish(resolve))),
+        subscribe(api.events.portfolio.onUpdateError<unknown>((e) => finish(() => reject(new Error(String(e.payload)))))),
+      ])
+        .then(() => {
+          if (settled) return;
+          return api.market.sync([assetId], true);
+        })
+        .catch((e: unknown) => finish(() => reject(e)));
+    } catch (e) {
+      finish(() => reject(e));
+    }
   });
 }

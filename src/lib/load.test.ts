@@ -1,6 +1,7 @@
 import type { ExchangeRateDateQuery, ExchangeRateDateResult, Quote, UnlistenFn } from '@wealthfolio/addon-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeActivity, makeAsset, makeHostApi, makeQuote, makeSettings } from '../test/factories';
+import { attribute } from './attribution/attribute';
 import { addDays } from './attribution/series';
 import { calendarDay, loadAttributionInput, loadBase, loadTwr, resyncPrices } from './load';
 
@@ -86,6 +87,7 @@ describe('loadBase', () => {
 
     await loadBase(hostApi);
     expect(api.assets.getProfile).toHaveBeenCalledTimes(20);
+    expect(peak).toBeGreaterThan(1);
     expect(peak).toBeLessThanOrEqual(8);
   });
 });
@@ -198,7 +200,8 @@ describe('loadAttributionInput', () => {
         return [makeQuote({ assetId: 'FUTQ', timestamp: '2026-06-01T00:00:00Z', close: 50, currency: 'CHF' })];
       }
       return [
-        makeQuote({ assetId: 'UNSORT', timestamp: '2026-01-10T00:00:00Z', close: 20, currency: 'SGD' }),
+        makeQuote({ assetId: 'UNSORT', timestamp: '2026-01-10T16:00:00Z', close: 20, currency: 'SGD' }),
+        makeQuote({ assetId: 'UNSORT', timestamp: '2026-01-10T09:00:00Z', close: 15, currency: 'USD' }),
         makeQuote({ assetId: 'UNSORT', timestamp: '2026-01-05T00:00:00Z', close: 10, currency: 'USD' }),
       ];
     });
@@ -207,15 +210,42 @@ describe('loadAttributionInput', () => {
 
     expect(getHistory).not.toHaveBeenCalledWith('OLD');
     expect(loaded.warnings).toEqual([]);
+    expect(attribute(loaded.input).warnings).toEqual(['No prices for FUTQ; valued at 0']);
     expect(loaded.input.quotes.FUTQ).toBeUndefined();
     expect(api.exchangeRates.getRatesForDates).not.toHaveBeenCalled();
     expect(loaded.input.quotes.UNSORT).toEqual({
       currency: 'SGD',
       points: [
         { date: '2026-01-05', value: 10 },
+        { date: '2026-01-10', value: 15 },
         { date: '2026-01-10', value: 20 },
       ],
     });
+  });
+
+  it('stops dispatching queued getHistory calls after the first rejection', async () => {
+    const { hostApi } = makeHostApi();
+    const activities = Array.from({ length: 20 }, (_, i) =>
+      makeActivity({ accountId: 'a1', date: new Date(2025, 0, 1), activityType: 'BUY', assetId: `A${i}`, quantity: '1', currency: 'SGD' }),
+    );
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [makeAccount({ id: 'a1' })],
+      activities,
+      multipliers: {},
+      profileErrors: {},
+    };
+    const getHistory = vi.fn(async (id: string): Promise<Quote[]> => {
+      if (id === 'A0') throw new Error('history boom');
+      await Promise.resolve();
+      return [];
+    });
+
+    await expect(loadAttributionInput(hostApi, base, { start: '2026-01-01', end: '2026-01-05' }, getHistory)).rejects.toThrow(
+      'history boom',
+    );
+    await Promise.resolve();
+    expect(getHistory.mock.calls.length).toBeLessThan(20);
   });
 
   it('chunks FX requests at 500 pairs, records missing-rate warnings, and fetches quote-only currencies in pass 2', async () => {
@@ -582,5 +612,32 @@ describe('resyncPrices', () => {
     await expect(resyncPrices(hostApi, 'AAPL')).rejects.toThrow('sync failed');
     expect(unlistenComplete).toHaveBeenCalledTimes(1);
     expect(unlistenError).toHaveBeenCalledTimes(1);
+  });
+
+  it('cleans up remaining listeners when an unlistener throws and handles synchronous subscribe throws', async () => {
+    const { api, hostApi } = makeHostApi();
+    const unlistenComplete = vi.fn(() => {
+      throw new Error('unlisten boom');
+    });
+    const unlistenError = vi.fn();
+    api.events.portfolio.onUpdateComplete.mockResolvedValue(unlistenComplete);
+    api.events.portfolio.onUpdateError.mockResolvedValue(unlistenError);
+    api.market.sync.mockRejectedValue(new Error('sync failed'));
+
+    await expect(resyncPrices(hostApi, 'AAPL')).rejects.toThrow('sync failed');
+    expect(unlistenComplete).toHaveBeenCalledTimes(1);
+    expect(unlistenError).toHaveBeenCalledTimes(1);
+
+    const unlistenSync = vi.fn();
+    api.events.portfolio.onUpdateComplete.mockResolvedValue(unlistenSync);
+    api.events.portfolio.onUpdateError.mockImplementation(() => {
+      throw new Error('sync throw');
+    });
+    api.market.sync.mockClear();
+
+    await expect(resyncPrices(hostApi, 'AAPL')).rejects.toThrow('sync throw');
+    await Promise.resolve();
+    expect(unlistenSync).toHaveBeenCalledTimes(1);
+    expect(api.market.sync).not.toHaveBeenCalled();
   });
 });

@@ -130,11 +130,14 @@ function useCalendarToday(timeZone?: string): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const refresh = () => setNow(new Date());
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
     window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
   const dayKey = calendarDay(now, timeZone);
@@ -226,7 +229,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     reportKeyRef.current = reportKey;
   }, [reportKey]);
   useEffect(() => {
-    namesRef.current = report.data?.names ?? {};
+    if (report.data?.names) namesRef.current = report.data.names;
   }, [report.data]);
   useEffect(() => () => abortRef.current?.abort(), []);
 

@@ -1032,13 +1032,24 @@ describe('P1 engine fixes', () => {
         // Foreign-currency trade (EUR) on a USD-quoted asset with no points must not pollute tradePrices.
         act({ date: D0, type: 'BUY', assetId: 'MIX', quantity: '1', unitPrice: '100', currency: 'USD' }),
         act({ date: D1, type: 'BUY', assetId: 'MIX', quantity: '1', unitPrice: '500', currency: 'EUR' }),
+        // Foreign-currency DRIP on a USD-quoted asset must not pollute tradePrices either.
+        act({
+          date: D1,
+          type: 'DIVIDEND',
+          subtype: 'DRIP',
+          assetId: 'MIX',
+          quantity: '1',
+          unitPrice: '900',
+          amount: '900',
+          currency: 'EUR',
+        }),
         // unitPrice '0' must not push a bogus 0 price.
         act({ date: D0, type: 'BUY', assetId: 'ZERO_P', quantity: '1', unitPrice: '0', amount: '10', currency: 'SGD' }),
         act({ date: D1, type: 'BUY', assetId: 'ZERO_P', quantity: '1', unitPrice: '10', currency: 'SGD' }),
       ],
       quotes: {
         LON: { currency: 'GBp', points: [] },
-        MIX: quotes('USD', [D0, 100], [D1, 100]),
+        MIX: { currency: 'USD', points: [] },
       },
       fxToBase: {
         GBP: [{ date: D0, value: 1.7 }],
@@ -1049,6 +1060,8 @@ describe('P1 engine fixes', () => {
     });
     expect(line(r, 'asset:LON').currency).toBe('GBP');
     expect(line(r, 'asset:LON').endValue.toNumber()).toBe(34); // 10 × 2 GBP × 1.7
+    expect(line(r, 'asset:MIX').currency).toBe('USD');
+    expect(line(r, 'asset:MIX').endValue.toNumber()).toBe(405); // 3 × 100 USD × 1.35 (not EUR 500/900)
     expect(line(r, 'asset:ZERO_P').endValue.toNumber()).toBe(20); // valued at 10, not 0
   });
 

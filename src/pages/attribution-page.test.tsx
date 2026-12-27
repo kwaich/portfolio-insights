@@ -543,10 +543,21 @@ describe('AttributionPage', () => {
     });
     expect(await screen.findByText('2025-12-31 → 2026-03-20')).toBeInTheDocument();
 
-    // Advance past midnight and dispatch focus -> end date refreshes.
-    vi.setSystemTime(new Date('2026-03-21T01:00:00Z'));
-    fireEvent(window, new Event('focus'));
-    expect(await screen.findByText('2025-12-31 → 2026-03-21')).toBeInTheDocument();
+    // 17:00Z is still 2026-03-20 in UTC, but 2026-03-21 01:00 in Asia/Singapore (UTC+8).
+    vi.setSystemTime(new Date('2026-03-20T17:00:00Z'));
+    const origVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    try {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      fireEvent(document, new Event('visibilitychange'));
+      expect(screen.getByText('2025-12-31 → 2026-03-20')).toBeInTheDocument();
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      fireEvent(document, new Event('visibilitychange'));
+      expect(await screen.findByText('2025-12-31 → 2026-03-21')).toBeInTheDocument();
+    } finally {
+      if (origVisibility) Object.defineProperty(document, 'visibilityState', origVisibility);
+      else delete (document as { visibilityState?: string }).visibilityState;
+    }
   });
 
   it('aborts in-flight resyncPrices on unmount without showing an error toast', async () => {
@@ -581,6 +592,7 @@ describe('AttributionPage', () => {
     await waitFor(() => expect(page.api.market.sync).toHaveBeenCalledTimes(1));
 
     page.unmount();
+    await new Promise((r) => setTimeout(r, 0));
     expect(unlistenComplete).toHaveBeenCalledTimes(1);
     expect(unlistenError).toHaveBeenCalledTimes(1);
     expect(page.api.toast.error).not.toHaveBeenCalled();
