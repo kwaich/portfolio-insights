@@ -139,25 +139,74 @@ describe('AttributionPage', () => {
 
   it('recovers from corrupt or failed preference reads and logs storage write errors', async () => {
     const user = userEvent.setup();
-    const { api } = renderPage((deps) => {
+    const corrupt = renderPage((deps) => {
       seedStandardPortfolio(deps);
       deps.api.storage.get.mockResolvedValue('{bad json');
       deps.api.storage.set.mockRejectedValue(new Error('disk full'));
     });
 
     expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
-    expect(api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read saved preferences'));
+    expect(corrupt.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read saved preferences'));
 
     await user.click(screen.getByRole('radio', { name: '1M' }));
     await waitFor(() => {
-      expect(api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not save preferences'));
+      expect(corrupt.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not save preferences'));
     });
+    corrupt.unmount();
+
+    const rejected = renderPage((deps) => {
+      seedStandardPortfolio(deps);
+      deps.api.storage.get.mockRejectedValue(new Error('storage offline'));
+    });
+    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(rejected.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('storage offline'));
   });
 
   it('restores saved prefs, supports CUSTOM range prompt and completion, and filters by account', async () => {
     const user = userEvent.setup();
     const { api } = renderPage((deps) => {
       seedStandardPortfolio(deps);
+      const secondaryAcct = makeAccount({ id: 'a3', name: 'Secondary Brokerage', trackingMode: 'TRANSACTIONS' });
+      deps.api.accounts.getAll.mockResolvedValue([
+        makeAccount({ id: 'a1', name: 'Main Brokerage', trackingMode: 'TRANSACTIONS' }),
+        makeAccount({ id: 'a2', name: 'Old Snapshot', trackingMode: 'HOLDINGS' }),
+        secondaryAcct,
+      ]);
+      deps.api.activities.getAll.mockImplementation(async () => [
+        makeActivity({
+          accountId: 'a1',
+          date: new Date(2025, 11, 31),
+          activityType: 'BUY',
+          assetId: 'LOCAL',
+          assetSymbol: 'D05',
+          assetName: 'DBS Group',
+          quantity: '100',
+          unitPrice: '40',
+          currency: 'SGD',
+        }),
+        makeActivity({
+          accountId: 'a3',
+          date: new Date(2025, 11, 31),
+          activityType: 'BUY',
+          assetId: 'SEC1',
+          assetSymbol: 'MSFT',
+          assetName: 'Microsoft',
+          quantity: '5',
+          unitPrice: '300',
+          currency: 'SGD',
+        }),
+      ]);
+      deps.api.quotes.getHistory.mockImplementation(async (id) =>
+        id === 'SEC1'
+          ? [
+              makeQuote({ assetId: 'SEC1', timestamp: '2025-12-31T00:00:00Z', close: 300, currency: 'SGD' }),
+              makeQuote({ assetId: 'SEC1', timestamp: '2026-03-20T00:00:00Z', close: 320, currency: 'SGD' }),
+            ]
+          : [
+              makeQuote({ assetId: id, timestamp: '2025-12-31T00:00:00Z', close: 40, currency: 'SGD' }),
+              makeQuote({ assetId: id, timestamp: '2026-03-20T00:00:00Z', close: 45, currency: 'SGD' }),
+            ],
+      );
       deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'CUSTOM', accountId: 'all', from: '2026-01-01' }));
     });
 
@@ -171,9 +220,19 @@ describe('AttributionPage', () => {
     fireEvent.change(screen.getByLabelText('From date'), { target: { value: '' } });
     expect(await screen.findByText('Pick a start and end date.')).toBeInTheDocument();
 
-    // Switching to ALL fetches inception range and changing account persists the accountId.
+    // Switching to ALL fetches inception range and changing between active accounts filters rows.
     await user.click(screen.getByRole('radio', { name: 'Since inception' }));
     expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    const tbody = () => within(screen.getByRole('table').querySelector('tbody')!);
+    expect(tbody().getByText('D05')).toBeInTheDocument();
+    expect(tbody().getByText('MSFT')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Account'), 'a3');
+    await waitFor(() => {
+      expect(tbody().queryByText('D05')).not.toBeInTheDocument();
+    });
+    expect(tbody().getByText('MSFT')).toBeInTheDocument();
+    expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountId":"a3"'));
 
     await user.selectOptions(screen.getByLabelText('Account'), 'a2');
     expect(await screen.findByText('No holdings in this period.')).toBeInTheDocument();

@@ -92,6 +92,7 @@ describe('loadAttributionInput', () => {
       makeActivity({ accountId: 'tx', date: new Date(2026, 0, 8), assetId: 'DRAFT_ID', assetSymbol: 'DRFT', status: 'DRAFT' }),
       makeActivity({ accountId: 'tx', date: new Date(2026, 0, 15), assetId: 'FUTURE_ID', assetSymbol: 'FUTR', status: 'POSTED' }),
       makeActivity({ accountId: 'hold', date: new Date(2026, 0, 5), assetId: 'HOLD_ID', assetSymbol: 'HLD' }),
+      makeActivity({ accountId: 'unset', date: new Date(2026, 0, 5), assetId: 'UNSET_ID', assetSymbol: 'UNS' }),
       makeActivity({ accountId: 'tx', date: new Date(2026, 0, 5), assetId: '$CASH-SGD', assetSymbol: '$CASH-SGD' }),
     ];
 
@@ -117,13 +118,14 @@ describe('loadAttributionInput', () => {
     expect(loaded.excludedAccounts).toEqual(['Manual']);
     expect(loaded.accountIds).toEqual(['tx', 'unset']);
     expect(loaded.input.start).toBe('2026-01-04');
-    expect(loaded.input.activities.map((a) => a.assetId)).toEqual(['AAPL', 'FUND1', 'FUND2', 'NO_SYM', null]);
+    expect(loaded.input.activities.map((a) => a.assetId)).toEqual(['AAPL', 'FUND1', 'FUND2', 'NO_SYM', 'UNSET_ID', null]);
     expect(loaded.names).toEqual({
       AAPL: 'AAPL',
       FUND1: 'World Fund',
       FUND2: '0P0001AF7V',
       NO_SYM: 'NO_SYM',
       HOLD_ID: 'HLD',
+      UNSET_ID: 'UNS',
       DRAFT_ID: 'DRFT',
       FUTURE_ID: 'FUTR',
     });
@@ -133,6 +135,12 @@ describe('loadAttributionInput', () => {
     expect(loaded.warnings).toEqual(['profile warn']);
     expect(loaded.twr).toBe(0.05);
     expect(api.exchangeRates.getRatesForDates).not.toHaveBeenCalled();
+
+    // Selecting one active account excludes the other active account's activities.
+    const txOnly = await loadAttributionInput(hostApi, base, { accountId: 'tx', start: null, end: '2026-01-10' }, getHistory);
+    expect(txOnly.excludedAccounts).toEqual([]);
+    expect(txOnly.accountIds).toEqual(['tx']);
+    expect(txOnly.input.activities.map((a) => a.assetId)).toEqual(['AAPL', 'FUND1', 'FUND2', 'NO_SYM', null]);
 
     // Selecting a single HOLDINGS account excludes it and yields empty accountIds (twr = null).
     const holdOnly = await loadAttributionInput(hostApi, base, { accountId: 'hold', start: null, end: '2026-01-10' }, getHistory);

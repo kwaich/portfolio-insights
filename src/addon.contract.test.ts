@@ -4,10 +4,18 @@ import { describe, expect, it } from 'vitest';
 import manifest from '../manifest.json';
 import pkg from '../package.json';
 import { hostProvidedDependencies } from '../vite.config';
+import enable from './addon';
+import { makeAddonContext } from './test/factories';
+
+const rootPackage = (id: string) => {
+  const parts = id.split('/');
+  return id.startsWith('@') ? `${parts[0]}/${parts[1]}` : parts[0];
+};
 
 describe('addon contract invariants', () => {
-  it('keeps package.json and manifest.json versions in sync', () => {
+  it('keeps package.json and manifest.json versions and entrypoints in sync', () => {
     expect(manifest.version).toBe(pkg.version);
+    expect(manifest.main).toBe(pkg.main);
   });
 
   it('keeps host dependencies in sync across manifest.json, package.json, SDK, and vite.config.ts', () => {
@@ -15,8 +23,12 @@ describe('addon contract invariants', () => {
     expect(manifest.hostDependencies).toEqual(HOST_DEPENDENCIES);
 
     const externals = new Set(hostProvidedDependencies);
-    for (const dep of Object.keys(manifest.hostDependencies)) {
+    const hostDeps = new Set(Object.keys(manifest.hostDependencies));
+    for (const dep of hostDeps) {
       expect(externals.has(dep), `missing ${dep} in vite.config.ts hostProvidedDependencies`).toBe(true);
+    }
+    for (const ext of hostProvidedDependencies) {
+      expect(hostDeps.has(rootPackage(ext)), `external ${ext} has no matching manifest.hostDependencies entry`).toBe(true);
     }
   });
 
@@ -33,10 +45,22 @@ describe('addon contract invariants', () => {
     }
   });
 
-  it('points every sidebar link at a declared route', () => {
+  it('points every sidebar link at a declared route and registers matching runtime routes', () => {
     const routeIds = new Set(manifest.contributes.routes.map((r) => r.id));
     for (const link of manifest.contributes.links.sidebar) {
       expect(routeIds.has(link.route), `sidebar link ${link.id} targets undeclared route ${link.route}`).toBe(true);
+    }
+
+    const { ctx, routes, disableCallbacks } = makeAddonContext();
+    enable(ctx);
+    try {
+      expect(routes.length).toBeGreaterThan(0);
+      for (const route of routes) {
+        expect(routeIds.has(route.id!), `runtime route ${route.id} not declared in manifest.json`).toBe(true);
+        expect(route.path).toBe(`/addons/${manifest.id}`);
+      }
+    } finally {
+      disableCallbacks.forEach((cb) => cb());
     }
   });
 });

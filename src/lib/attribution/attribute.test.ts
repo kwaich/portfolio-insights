@@ -562,16 +562,19 @@ describe('trade, split, and adjustment edge cases', () => {
 });
 
 describe('missing data, FX gaps, and boundary conditions', () => {
-  it('falls back to trade prices when quotes are missing and to 0 when no prices exist', () => {
+  it('falls back to trade prices when quotes are missing and to 0 when no prices or unitPrice exist', () => {
     const r = run({
       activities: [
         act({ date: D0, type: 'BUY', assetId: 'NOQ', quantity: '2', unitPrice: '25' }),
         act({ date: D0, type: 'TRANSFER_IN', assetId: 'NOP', quantity: '3' }),
+        act({ date: D0, type: 'BUY', assetId: 'NOU', quantity: '2', amount: '50' }),
       ],
     });
     expect(line(r, 'asset:NOQ').endValue.toNumber()).toBe(50);
+    expect(r.lines.find((l) => l.key === 'asset:NOU')).toBeUndefined();
     expect(r.warnings).toContain('No quotes for NOQ; valued at its trade prices');
     expect(r.warnings).toContain('No prices for NOP; valued at 0');
+    expect(r.warnings).toContain('No prices for NOU; valued at 0');
   });
 
   it('throws when no FX rate exists for a line currency', () => {
@@ -657,6 +660,7 @@ describe('seeded reconciliation invariants', () => {
       const quotesMap: AttributionInput['quotes'] = {};
       const fxToBase: Record<string, PricePoint[]> = { USD: [], EUR: [] };
       const held = new Map<string, number>();
+      let expectedExternalFlows = new Decimal(0);
 
       for (const asset of assets) {
         quotesMap[asset.id] = { currency: asset.ccy, points: [] };
@@ -679,16 +683,20 @@ describe('seeded reconciliation invariants', () => {
 
         if (d === 0 || rand() < 0.25) {
           const ccy = currencies[Math.floor(rand() * currencies.length)];
-          activities.push(act({ date, type: 'DEPOSIT', amount: (500 + rand() * 1000).toFixed(2), currency: ccy }));
+          const amount = (500 + rand() * 1000).toFixed(2);
+          activities.push(act({ date, type: 'DEPOSIT', amount, currency: ccy }));
+          if (d > 0) expectedExternalFlows = expectedExternalFlows.plus(new Decimal(amount).times(fx[ccy]));
         }
         if (d > 0 && rand() < 0.2) {
           const ccy = currencies[Math.floor(rand() * currencies.length)];
-          activities.push(act({ date, type: 'WITHDRAWAL', amount: (50 + rand() * 200).toFixed(2), currency: ccy }));
+          const amount = (50 + rand() * 200).toFixed(2);
+          activities.push(act({ date, type: 'WITHDRAWAL', amount, currency: ccy }));
+          expectedExternalFlows = expectedExternalFlows.minus(new Decimal(amount).times(fx[ccy]));
         }
 
         const asset = assets[Math.floor(rand() * assets.length)];
         const op = rand();
-        if (op < 0.45) {
+        if (op < 0.4) {
           const qty = 1 + Math.floor(rand() * 5);
           const execPrice = (prices[asset.id] * (0.98 + rand() * 0.04)).toFixed(2);
           const fee = (rand() * 5).toFixed(2);
@@ -707,9 +715,10 @@ describe('seeded reconciliation invariants', () => {
             }),
           );
           held.set(asset.id, (held.get(asset.id) ?? 0) + qty);
-        } else if (op < 0.7 && (held.get(asset.id) ?? 0) > 0) {
+        } else if (op < 0.65 && (held.get(asset.id) ?? 0) > 0) {
           const qty = 1 + Math.floor(rand() * held.get(asset.id)!);
           const execPrice = (prices[asset.id] * (0.98 + rand() * 0.04)).toFixed(2);
+          const accountCurrency = rand() < 0.3 && asset.ccy !== 'SGD' ? 'SGD' : asset.ccy;
           activities.push(
             act({
               date,
@@ -719,23 +728,28 @@ describe('seeded reconciliation invariants', () => {
               unitPrice: execPrice,
               fee: (rand() * 3).toFixed(2),
               currency: asset.ccy,
+              accountCurrency,
+              fxRate: accountCurrency !== asset.ccy ? fx[asset.ccy].toFixed(4) : undefined,
             }),
           );
           held.set(asset.id, (held.get(asset.id) ?? 0) - qty);
-        } else if (op < 0.85) {
+        } else if (op < 0.75) {
           activities.push(act({ date, type: 'DIVIDEND', assetId: asset.id, amount: (5 + rand() * 20).toFixed(2), currency: asset.ccy }));
-        } else if (op < 0.95) {
-          activities.push(act({ date, type: 'FEE', amount: (1 + rand() * 4).toFixed(2), currency: asset.ccy }));
+        } else if (op < 0.82) {
+          activities.push(act({ date, type: 'INTEREST', amount: (2 + rand() * 10).toFixed(2), currency: asset.ccy }));
+        } else if (op < 0.88) {
+          activities.push(act({ date, type: 'CREDIT', amount: (1 + rand() * 5).toFixed(2), currency: asset.ccy }));
+        } else if (op < 0.94) {
+          const type = rand() < 0.5 ? 'FEE' : 'TAX';
+          activities.push(act({ date, type, amount: (1 + rand() * 4).toFixed(2), currency: asset.ccy }));
         } else if (d > 1 && d < numDays - 1 && trial % 3 === 0) {
           activities.push(act({ date, type: 'SPLIT', assetId: asset.id, amount: '2' }));
+          held.set(asset.id, (held.get(asset.id) ?? 0) * 2);
         }
       }
 
       const r = run({ start, end, activities, quotes: quotesMap, fxToBase });
-      const sumField = (k: 'priceEffect' | 'fxEffect' | 'income') => r.lines.reduce((acc, l) => acc.plus(l[k]), new Decimal(0));
-      expect(sumField('priceEffect').minus(r.total.priceEffect).abs().lte('1e-9')).toBe(true);
-      expect(sumField('fxEffect').minus(r.total.fxEffect).abs().lte('1e-9')).toBe(true);
-      expect(sumField('income').minus(r.total.income).abs().lte('1e-9')).toBe(true);
+      expect(r.total.externalFlows.minus(expectedExternalFlows).abs().lte('1e-9')).toBe(true);
     }
   });
 });
