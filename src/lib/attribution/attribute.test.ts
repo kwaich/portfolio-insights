@@ -1,7 +1,8 @@
+import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
 import { attribute } from './attribute';
-import { fillDaily, daysBetween } from './series';
-import type { AttributionInput, AttributionResult, EngineActivity } from './types';
+import { addDays } from './series';
+import type { AttributionInput, AttributionResult, EngineActivity, PricePoint } from './types';
 
 const D0 = '2026-01-05';
 const D1 = '2026-01-06';
@@ -394,22 +395,361 @@ describe('price gaps', () => {
   });
 });
 
-describe('fillDaily', () => {
-  it('forward-fills weekends and flags gaps longer than 5 days', () => {
-    const days = daysBetween('2026-01-01', '2026-01-20');
-    const r = fillDaily(
-      [
-        { date: '2026-01-02', value: 1 },
-        { date: '2026-01-05', value: 2 }, // weekend: 3 days, fine
-        { date: '2026-01-12', value: 3 }, // 7 days: gap
+describe('transfers', () => {
+  it('handles security TRANSFER_IN and TRANSFER_OUT at market close with split scaling as external flows', () => {
+    const r = run({
+      end: D2,
+      activities: [
+        act({ date: D0, type: 'TRANSFER_IN', assetId: 'X', quantity: '10' }),
+        act({ date: D1, type: 'SPLIT', assetId: 'X', amount: '2' }),
+        act({ date: D2, type: 'TRANSFER_OUT', assetId: 'X', quantity: '5' }),
       ],
-      days,
-    )!;
-    expect(r.values[0].toNumber()).toBe(1); // backfilled before first quote
-    expect(r.values[days.indexOf('2026-01-10')].toNumber()).toBe(2);
-    expect(r.gaps).toEqual([
-      { from: '2026-01-05', to: '2026-01-12', days: 7 },
-      { from: '2026-01-12', to: '2026-01-20', days: 8 }, // stale to period end
-    ]);
+      quotes: { X: quotes('SGD', [D0, 50], [D1, 55], [D2, 60]) },
+    });
+    const x = line(r, 'asset:X');
+    // Post-split units: 20 transferred in at 50 (= 1000), 5 out at 60 (= -300), 15 remaining at 60 (= 900).
+    expect(x.startValue.toNumber()).toBe(1000);
+    expect(x.netFlows.toNumber()).toBe(-300);
+    expect(x.endValue.toNumber()).toBe(900);
+    expect(x.priceEffect.toNumber()).toBe(200);
+    expect(r.total.externalFlows.toNumber()).toBe(-300);
+  });
+
+  it('handles cash TRANSFER_IN and TRANSFER_OUT as external flows', () => {
+    const r = run({
+      activities: [act({ date: D0, type: 'TRANSFER_IN', amount: '500' }), act({ date: D1, type: 'TRANSFER_OUT', amount: '200' })],
+    });
+    const cash = line(r, 'cash:SGD');
+    expect(cash.startValue.toNumber()).toBe(500);
+    expect(cash.endValue.toNumber()).toBe(300);
+    expect(cash.netFlows.toNumber()).toBe(-200);
+    expect(r.total.externalFlows.toNumber()).toBe(-200);
+  });
+});
+
+describe('income, fees, and taxes', () => {
+  it('handles INTEREST and CREDIT both asset-linked and cash-only', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'BOND', quantity: '1', unitPrice: '1000' }),
+        act({ date: D1, type: 'INTEREST', assetId: 'BOND', amount: '20' }),
+        act({ date: D1, type: 'CREDIT', amount: '5' }),
+        act({ date: D1, type: 'DIVIDEND', assetId: 'BOND', quantity: '1', unitPrice: '10', fee: '1', tax: '2' }),
+      ],
+      quotes: { BOND: quotes('SGD', [D0, 1000], [D1, 1000]) },
+    });
+    expect(line(r, 'asset:BOND').income.toNumber()).toBe(27); // 20 interest + (10 - 1 - 2) dividend fallback
+    expect(line(r, 'cash:SGD').income.toNumber()).toBe(5); // cash-only credit
+    expect(line(r, 'cash:SGD').netFlows.toNumber()).toBe(27); // paid out from asset into cash
+  });
+
+  it('handles standalone FEE and TAX (asset-linked and cash-only, with amount fallback to fee + tax)', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000' }),
+        act({ date: D0, type: 'BUY', assetId: 'X', quantity: '10', unitPrice: '100' }),
+        act({ date: D1, type: 'FEE', assetId: 'X', amount: '3' }),
+        act({ date: D1, type: 'TAX', amount: '0', tax: '4', fee: '1' }), // falls back to fee + tax = 5
+        act({ date: D1, type: 'FEE', amount: '', fee: '2' }), // falls back to fee = 2
+      ],
+      quotes: { X: quotes('SGD', [D0, 100], [D1, 100]) },
+    });
+    expect(line(r, 'asset:X').income.toNumber()).toBe(-3);
+    expect(line(r, 'cash:SGD').income.toNumber()).toBe(-7);
+    expect(line(r, 'cash:SGD').netFlows.toNumber()).toBe(-3);
+  });
+});
+
+describe('trade, split, and adjustment edge cases', () => {
+  it('skips BUY/SELL without assetId and warns', () => {
+    const r = run({
+      activities: [
+        act({ date: D1, type: 'BUY', quantity: '1', unitPrice: '10' }),
+        act({ date: D1, type: 'SELL', quantity: '1', unitPrice: '10' }),
+      ],
+    });
+    expect(r.lines).toEqual([]);
+    expect(r.warnings).toEqual([`BUY on ${D1} has no asset; skipped`, `SELL on ${D1} has no asset; skipped`]);
+  });
+
+  it('settles foreign-currency SELL with fxRate into accountCurrency and derives cash when amount is omitted', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'US', quantity: '10', unitPrice: '100', currency: 'USD' }),
+        act({
+          date: D1,
+          type: 'SELL',
+          assetId: 'US',
+          quantity: '10',
+          unitPrice: '105',
+          fee: '5',
+          currency: 'USD',
+          accountCurrency: 'SGD',
+          fxRate: '1.32',
+        }),
+      ],
+      quotes: { US: quotes('USD', [D0, 100], [D1, 105]) },
+      fxToBase: {
+        USD: [
+          { date: D0, value: 1.3 },
+          { date: D1, value: 1.32 },
+        ],
+      },
+    });
+    // Proceeds = (10 * 105 - 5) * 1.32 = 1045 * 1.32 = 1379.40 SGD
+    expect(line(r, 'cash:SGD').endValue.toNumber()).toBeCloseTo(1379.4, 10);
+    expect(line(r, 'asset:US').netFlows.toNumber()).toBeCloseTo(-1379.4, 10);
+  });
+
+  it('ignores non-positive splits, handles ratio 1, reverse splits, multiple splits, and missing/non-positive quote guards', () => {
+    const r = run({
+      end: '2026-01-12',
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'X', quantity: '10', unitPrice: '100' }),
+        act({ date: D1, type: 'SPLIT', assetId: 'X', amount: '0' }),
+        act({ date: D1, type: 'SPLIT', assetId: 'X', amount: '1' }),
+        act({ date: '2026-01-08', type: 'SPLIT', assetId: 'X', amount: '2' }), // > 1 day after D1
+        act({ date: '2026-01-10', type: 'SPLIT', assetId: 'X', amount: '0.5' }), // reverse split (> 1 day later)
+      ],
+      // Unadjusted quotes across 2:1 split (100 -> 50) and 1:2 reverse split (50 -> 100).
+      quotes: { X: quotes('SGD', [D0, 100], [D1, 100], ['2026-01-08', 50], ['2026-01-10', 100], ['2026-01-12', 100]) },
+    });
+    const x = line(r, 'asset:X');
+    expect(x.startValue.toNumber()).toBe(1000);
+    expect(x.endValue.toNumber()).toBe(1000);
+    expect(x.priceEffect.toNumber()).toBe(0);
+    expect(r.warnings).toContain(`Ignored split on ${D1} for X: no positive ratio`);
+
+    // Guard: non-positive quote around split does not crash or adjust.
+    const guard = run({
+      end: D2,
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'Y', quantity: '10', unitPrice: '10' }),
+        act({ date: D1, type: 'SPLIT', assetId: 'Y', amount: '2' }),
+      ],
+      quotes: { Y: quotes('SGD', [D0, 0], [D1, 5], [D2, 5]) },
+    });
+    expect(line(guard, 'asset:Y').endValue.toNumber()).toBe(100);
+  });
+
+  it('closes full option position when OPTION_EXPIRY omits quantity, clamps excess quantity, and falls back on invalid multiplier', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'C1', quantity: '2', unitPrice: '5' }),
+        act({ date: D0, type: 'SELL', assetId: 'P1', quantity: '3', unitPrice: '2' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXPIRY', assetId: 'C1' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXPIRY', assetId: 'P1', quantity: '99' }),
+      ],
+      quotes: { C1: quotes('SGD', [D0, 5], [D1, 1]), P1: quotes('SGD', [D0, 2], [D1, 1]) },
+      multipliers: { C1: '0', P1: '-5' },
+    });
+    expect(line(r, 'asset:C1').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:C1').gain.toNumber()).toBe(-10);
+    expect(line(r, 'asset:P1').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:P1').gain.toNumber()).toBe(6);
+  });
+
+  it('warns with singular and plural counts for unmodelled ADJUSTMENT and unknown activity types', () => {
+    const r = run({
+      activities: [
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OTHER', amount: '10' }),
+        act({ date: D1, type: 'MYSTERY', amount: '1' }),
+        act({ date: D1, type: 'MYSTERY', amount: '2' }),
+      ],
+    });
+    expect(r.warnings).toEqual(['Ignored 1 ADJUSTMENT activity', 'Ignored 2 MYSTERY activities']);
+  });
+});
+
+describe('missing data, FX gaps, and boundary conditions', () => {
+  it('falls back to trade prices when quotes are missing and to 0 when no prices or unitPrice exist', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'BUY', assetId: 'NOQ', quantity: '2', unitPrice: '25' }),
+        act({ date: D0, type: 'TRANSFER_IN', assetId: 'NOP', quantity: '3' }),
+        act({ date: D0, type: 'BUY', assetId: 'NOU', quantity: '2', amount: '50' }),
+      ],
+    });
+    expect(line(r, 'asset:NOQ').endValue.toNumber()).toBe(50);
+    expect(r.lines.find((l) => l.key === 'asset:NOU')).toBeUndefined();
+    expect(r.warnings).toContain('No quotes for NOQ; valued at its trade prices');
+    expect(r.warnings).toContain('No prices for NOP; valued at 0');
+    expect(r.warnings).toContain('No prices for NOU; valued at 0');
+  });
+
+  it('throws when no FX rate exists for a line currency', () => {
+    expect(() =>
+      attribute({
+        baseCurrency: 'SGD',
+        start: D0,
+        end: D1,
+        activities: [act({ date: D0, type: 'DEPOSIT', amount: '100', currency: 'EUR' })],
+        quotes: {},
+        fxToBase: {},
+      }),
+    ).toThrow('No EUR/SGD exchange rate available');
+  });
+
+  it('returns null contribution percentages when average capital is zero or on a single-day range', () => {
+    const zeroCap = run({
+      activities: [act({ date: D1, type: 'DEPOSIT', amount: '100' })],
+    });
+    expect(zeroCap.averageCapital.isZero()).toBe(true);
+    expect(zeroCap.total.contributionPp).toBeNull();
+    expect(zeroCap.total.pricePp).toBeNull();
+    expect(zeroCap.total.fxPp).toBeNull();
+    expect(zeroCap.total.incomePp).toBeNull();
+
+    const singleDay = run({
+      start: D0,
+      end: D0,
+      activities: [act({ date: D0, type: 'DEPOSIT', amount: '100' })],
+    });
+    expect(singleDay.averageCapital.isZero()).toBe(true);
+    expect(singleDay.total.contributionPp).toBeNull();
+  });
+
+  it('ignores activities after end and reports fxGaps only for kept currencies', () => {
+    const r = run({
+      start: '2026-01-01',
+      end: '2026-01-15',
+      activities: [
+        // Same-day EUR deposit and withdrawal leaves a zero-activity EUR line that gets dropped.
+        act({ date: '2026-01-01', type: 'DEPOSIT', amount: '100', currency: 'EUR' }),
+        act({ date: '2026-01-01', type: 'WITHDRAWAL', amount: '100', currency: 'EUR' }),
+        act({ date: '2026-01-01', type: 'DEPOSIT', amount: '100', currency: 'USD' }),
+        act({ date: '2026-01-20', type: 'DEPOSIT', amount: '999', currency: 'SGD' }), // after end
+      ],
+      fxToBase: {
+        EUR: [{ date: '2026-01-01', value: 1.45 }],
+        USD: [{ date: '2026-01-01', value: 1.35 }],
+      },
+    });
+    expect(r.lines.map((l) => l.key)).toEqual(['cash:USD']);
+    expect(Object.keys(r.fxGaps)).toEqual(['USD']);
+    expect(r.fxGaps.USD).toEqual([{ from: '2026-01-01', to: '2026-01-15', days: 14 }]);
+  });
+});
+
+describe('seeded reconciliation invariants', () => {
+  function mulberry32(seed: number) {
+    let a = seed;
+    return () => {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  it('reconciles and conserves totals across 30 randomized multi-currency portfolios', () => {
+    const rand = mulberry32(42);
+    const currencies = ['SGD', 'USD', 'EUR'];
+    const assets = [
+      { id: 'A', ccy: 'SGD' },
+      { id: 'B', ccy: 'USD' },
+      { id: 'C', ccy: 'EUR' },
+    ];
+    const start = '2026-01-01';
+
+    for (let trial = 0; trial < 30; trial++) {
+      const numDays = 5 + Math.floor(rand() * 11);
+      const end = addDays(start, numDays - 1);
+      const activities: EngineActivity[] = [];
+      const quotesMap: AttributionInput['quotes'] = {};
+      const fxToBase: Record<string, PricePoint[]> = { USD: [], EUR: [] };
+      const held = new Map<string, number>();
+      let expectedExternalFlows = new Decimal(0);
+
+      for (const asset of assets) {
+        quotesMap[asset.id] = { currency: asset.ccy, points: [] };
+        held.set(asset.id, 0);
+      }
+
+      const prices: Record<string, number> = { A: 50, B: 100, C: 80 };
+      const fx: Record<string, number> = { SGD: 1, USD: 1.35, EUR: 1.45 };
+
+      for (let d = 0; d < numDays; d++) {
+        const date = addDays(start, d);
+        for (const ccy of ['USD', 'EUR']) {
+          fx[ccy] = Number((fx[ccy] * (0.97 + rand() * 0.06)).toFixed(4));
+          fxToBase[ccy].push({ date, value: fx[ccy] });
+        }
+        for (const asset of assets) {
+          prices[asset.id] = Number((prices[asset.id] * (0.94 + rand() * 0.12)).toFixed(2));
+          quotesMap[asset.id].points.push({ date, value: prices[asset.id] });
+        }
+
+        if (d === 0 || rand() < 0.25) {
+          const ccy = currencies[Math.floor(rand() * currencies.length)];
+          const amount = (500 + rand() * 1000).toFixed(2);
+          activities.push(act({ date, type: 'DEPOSIT', amount, currency: ccy }));
+          if (d > 0) expectedExternalFlows = expectedExternalFlows.plus(new Decimal(amount).times(fx[ccy]));
+        }
+        if (d > 0 && rand() < 0.2) {
+          const ccy = currencies[Math.floor(rand() * currencies.length)];
+          const amount = (50 + rand() * 200).toFixed(2);
+          activities.push(act({ date, type: 'WITHDRAWAL', amount, currency: ccy }));
+          expectedExternalFlows = expectedExternalFlows.minus(new Decimal(amount).times(fx[ccy]));
+        }
+
+        const asset = assets[Math.floor(rand() * assets.length)];
+        const op = rand();
+        if (op < 0.4) {
+          const qty = 1 + Math.floor(rand() * 5);
+          const execPrice = (prices[asset.id] * (0.98 + rand() * 0.04)).toFixed(2);
+          const fee = (rand() * 5).toFixed(2);
+          const accountCurrency = rand() < 0.3 && asset.ccy !== 'SGD' ? 'SGD' : asset.ccy;
+          activities.push(
+            act({
+              date,
+              type: 'BUY',
+              assetId: asset.id,
+              quantity: String(qty),
+              unitPrice: execPrice,
+              fee,
+              currency: asset.ccy,
+              accountCurrency,
+              fxRate: accountCurrency !== asset.ccy ? fx[asset.ccy].toFixed(4) : undefined,
+            }),
+          );
+          held.set(asset.id, (held.get(asset.id) ?? 0) + qty);
+        } else if (op < 0.65 && (held.get(asset.id) ?? 0) > 0) {
+          const qty = 1 + Math.floor(rand() * held.get(asset.id)!);
+          const execPrice = (prices[asset.id] * (0.98 + rand() * 0.04)).toFixed(2);
+          const accountCurrency = rand() < 0.3 && asset.ccy !== 'SGD' ? 'SGD' : asset.ccy;
+          activities.push(
+            act({
+              date,
+              type: 'SELL',
+              assetId: asset.id,
+              quantity: String(qty),
+              unitPrice: execPrice,
+              fee: (rand() * 3).toFixed(2),
+              currency: asset.ccy,
+              accountCurrency,
+              fxRate: accountCurrency !== asset.ccy ? fx[asset.ccy].toFixed(4) : undefined,
+            }),
+          );
+          held.set(asset.id, (held.get(asset.id) ?? 0) - qty);
+        } else if (op < 0.75) {
+          activities.push(act({ date, type: 'DIVIDEND', assetId: asset.id, amount: (5 + rand() * 20).toFixed(2), currency: asset.ccy }));
+        } else if (op < 0.82) {
+          activities.push(act({ date, type: 'INTEREST', amount: (2 + rand() * 10).toFixed(2), currency: asset.ccy }));
+        } else if (op < 0.88) {
+          activities.push(act({ date, type: 'CREDIT', amount: (1 + rand() * 5).toFixed(2), currency: asset.ccy }));
+        } else if (op < 0.94) {
+          const type = rand() < 0.5 ? 'FEE' : 'TAX';
+          activities.push(act({ date, type, amount: (1 + rand() * 4).toFixed(2), currency: asset.ccy }));
+        } else if (d > 1 && d < numDays - 1 && trial % 3 === 0) {
+          activities.push(act({ date, type: 'SPLIT', assetId: asset.id, amount: '2' }));
+          held.set(asset.id, (held.get(asset.id) ?? 0) * 2);
+        }
+      }
+
+      const r = run({ start, end, activities, quotes: quotesMap, fxToBase });
+      expect(r.total.externalFlows.minus(expectedExternalFlows).abs().lte('1e-9')).toBe(true);
+    }
   });
 });

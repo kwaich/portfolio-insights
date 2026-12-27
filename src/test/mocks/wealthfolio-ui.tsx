@@ -1,0 +1,216 @@
+import {
+  Children,
+  isValidElement,
+  type ButtonHTMLAttributes,
+  type HTMLAttributes,
+  type ReactNode,
+  type TableHTMLAttributes,
+  type TdHTMLAttributes,
+  type ThHTMLAttributes,
+} from 'react';
+
+type DivProps = HTMLAttributes<HTMLDivElement>;
+
+export function Alert({ variant, children, ...props }: DivProps & { variant?: string }) {
+  return (
+    <div role="alert" data-variant={variant} {...props}>
+      {children}
+    </div>
+  );
+}
+
+export function AlertTitle({ children, ...props }: DivProps) {
+  return <div {...props}>{children}</div>;
+}
+
+export function AlertDescription({ children, ...props }: DivProps) {
+  return <div {...props}>{children}</div>;
+}
+
+export function AnimatedToggleGroup<T extends string>({
+  items,
+  value,
+  onValueChange,
+  'aria-label': ariaLabel,
+}: {
+  items: { value: T; label: string }[];
+  value: T | null;
+  onValueChange: (value: T) => void;
+  'aria-label'?: string;
+  size?: string;
+}) {
+  return (
+    <div role="radiogroup" aria-label={ariaLabel}>
+      {items.map((item) => (
+        <button key={item.value} type="button" role="radio" aria-checked={value === item.value} onClick={() => onValueChange(item.value)}>
+          {item.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Button({
+  variant: _variant,
+  size: _size,
+  type = 'button',
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) {
+  return <button type={type} {...props} />;
+}
+
+export function Card(props: DivProps) {
+  return <div {...props} />;
+}
+
+export function CardHeader(props: DivProps) {
+  return <div {...props} />;
+}
+
+export function CardTitle(props: HTMLAttributes<HTMLHeadingElement>) {
+  return <h2 {...props} />;
+}
+
+export function CardContent(props: DivProps) {
+  return <div {...props} />;
+}
+
+const toInputDate = (d?: Date) => {
+  if (!d) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const fromInputDate = (value: string): Date | undefined => {
+  if (!value) return undefined;
+  const [y, m, d] = value.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+
+export function DatePickerWithRange({
+  date,
+  onDateChange,
+}: {
+  date?: { from?: Date; to?: Date };
+  onDateChange?: (range: { from?: Date; to?: Date } | undefined) => void;
+}) {
+  return (
+    <div data-testid="date-range-picker">
+      <input
+        type="date"
+        aria-label="From date"
+        value={toInputDate(date?.from)}
+        onChange={(e) => onDateChange?.({ from: fromInputDate(e.target.value), to: date?.to })}
+      />
+      <input
+        type="date"
+        aria-label="To date"
+        value={toInputDate(date?.to)}
+        onChange={(e) => onDateChange?.({ from: date?.from, to: fromInputDate(e.target.value) })}
+      />
+    </div>
+  );
+}
+
+export function Page(props: DivProps) {
+  return <div {...props} />;
+}
+
+export function PageHeader({ heading, text }: { heading: string; text?: string }) {
+  return (
+    <header>
+      <h1>{heading}</h1>
+      {text && <p>{text}</p>}
+    </header>
+  );
+}
+
+export function PageContent(props: DivProps) {
+  return <div {...props} />;
+}
+
+export function SelectTrigger({ children }: { children?: ReactNode; className?: string; 'aria-label'?: string }) {
+  return <>{children}</>;
+}
+
+export function SelectContent({ children }: { children?: ReactNode }) {
+  return <>{children}</>;
+}
+
+export function SelectItem({ value, children }: { value: string; children?: ReactNode }) {
+  return <option value={value}>{children}</option>;
+}
+
+export function SelectValue() {
+  return null;
+}
+
+function collectSelectMeta(node: ReactNode, meta: { label?: string; items: { value: string; label: ReactNode }[] }) {
+  Children.forEach(node, (child) => {
+    if (!isValidElement<{ children?: ReactNode; value?: string; 'aria-label'?: string }>(child)) return;
+    if (child.type === SelectTrigger && child.props['aria-label']) {
+      meta.label = child.props['aria-label'];
+    }
+    if (child.type === SelectItem && typeof child.props.value === 'string') {
+      meta.items.push({ value: child.props.value, label: child.props.children });
+      return;
+    }
+    if (child.props.children) collectSelectMeta(child.props.children, meta);
+  });
+}
+
+export function Select({
+  value,
+  onValueChange,
+  children,
+}: {
+  value: string;
+  onValueChange: (value: string) => void;
+  children?: ReactNode;
+}) {
+  const meta: { label?: string; items: { value: string; label: ReactNode }[] } = { items: [] };
+  collectSelectMeta(children, meta);
+  return (
+    <select aria-label={meta.label} value={value} onChange={(e) => onValueChange(e.target.value)}>
+      {meta.items.map((item) => (
+        <option key={item.value} value={item.value}>
+          {item.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function Skeleton(props: DivProps) {
+  return <div data-testid="skeleton" {...props} />;
+}
+
+export function Table(props: TableHTMLAttributes<HTMLTableElement>) {
+  return <table {...props} />;
+}
+
+export function TableHeader(props: HTMLAttributes<HTMLTableSectionElement>) {
+  return <thead {...props} />;
+}
+
+export function TableBody(props: HTMLAttributes<HTMLTableSectionElement>) {
+  return <tbody {...props} />;
+}
+
+export function TableFooter(props: HTMLAttributes<HTMLTableSectionElement>) {
+  return <tfoot {...props} />;
+}
+
+export function TableRow(props: HTMLAttributes<HTMLTableRowElement>) {
+  return <tr {...props} />;
+}
+
+export function TableHead(props: ThHTMLAttributes<HTMLTableCellElement>) {
+  return <th {...props} />;
+}
+
+export function TableCell(props: TdHTMLAttributes<HTMLTableCellElement>) {
+  return <td {...props} />;
+}
