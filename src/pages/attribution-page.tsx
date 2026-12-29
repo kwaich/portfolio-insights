@@ -47,11 +47,11 @@ import {
   type ChartConfig,
 } from '@wealthfolio/ui/chart';
 import { format, isValid, parseISO } from 'date-fns';
-import type Decimal from 'decimal.js';
+import Decimal from 'decimal.js';
 import { AlertTriangle, ArrowDown, ArrowUp } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { attribute } from '../lib/attribution/attribute';
-import type { Components, LineResult } from '../lib/attribution/types';
+import type { Components, LineResult, PricePoint } from '../lib/attribution/types';
 import { calendarDay, loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
 import { isPeriod, periodRange, type Period } from '../lib/period';
 
@@ -131,6 +131,69 @@ const signClass = (d: Decimal) => {
   const r = d.toDecimalPlaces(2);
   return r.gt(0) ? 'text-success' : r.lt(0) ? 'text-destructive' : '';
 };
+
+/** Muted when the value rounds to zero as displayed; otherwise coloured by sign (when `colored`). */
+const toneClass = (d: Decimal, colored: boolean) => (displayNum(d) === 0 ? 'text-muted-foreground' : colored ? signClass(d) : '');
+/** Same for a percentage-point figure; `null` (can't be computed) is muted too. */
+const ppToneClass = (pp: Decimal | null | undefined) => (pp ? toneClass(pp, true) : 'text-muted-foreground');
+
+/**
+ * The rate in force on `day`, resolved like the engine's `fillDaily`: the latest observation on or before
+ * the day, else the first one (back-fill), so the tooltip matches the figures beside it on weekends and gaps.
+ */
+const rateOn = (points: PricePoint[] | undefined, day: string): Decimal | null => {
+  if (!points?.length) return null;
+  const sorted = [...points].sort((x, y) => x.date.localeCompare(y.date));
+  const p = sorted.filter((x) => x.date <= day).at(-1) ?? sorted[0];
+  const d = new Decimal(p.value);
+  return d.isFinite() && d.gt(0) ? d : null;
+};
+
+/**
+ * The period's exchange-rate move for `currency` (units of `base` per 1 unit), read from the already-loaded
+ * series, e.g. `JPY / USD: 0.00675 → 0.00612 (−9.33%)`. `null` when either end's rate is missing.
+ */
+export function fxMoveLabel(
+  fxToBase: Record<string, PricePoint[]>,
+  currency: string,
+  base: string,
+  start: string,
+  end: string,
+): string | null {
+  const from = rateOn(fxToBase[currency], start);
+  const to = rateOn(fxToBase[currency], end);
+  if (!from || !to) return null;
+  const rate = (d: Decimal) => d.toSignificantDigits(4).toFixed();
+  const change = fmtPct(to.div(from).minus(1).times(100).toNumber()).replace('-', '−');
+  return `${currency} / ${base}: ${rate(from)} → ${rate(to)} (${change})`;
+}
+
+const LEGEND_ORDER = ['price', 'fx', 'income'];
+// Module-level so the Legend gets a stable prop (recharts re-dispatches its settings when it changes).
+const legendSorter = (item: { dataKey?: unknown }) => LEGEND_ORDER.indexOf(String(item.dataKey));
+const CHART_ROW_HEIGHT = 26;
+const NICE_STEPS = [1, 2, 2.5, 5, 10];
+
+/** A tight X axis: 0 and the stacked extremes rounded out to the next tick, ~5 ticks, no spare range. */
+export function niceAxis(min: number, max: number) {
+  const lo = Math.min(0, min);
+  const hi = Math.max(0, max) === lo ? lo + 1 : Math.max(0, max);
+  const raw = (hi - lo) / 5;
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const step = (NICE_STEPS.find((m) => m * pow >= raw * (1 - 1e-9)) ?? 10) * pow;
+  const first = Math.floor(lo / step + 1e-9);
+  const last = Math.ceil(hi / step - 1e-9);
+  const tidy = (n: number) => Number(n.toFixed(10));
+  const ticks = Array.from({ length: last - first + 1 }, (_, i) => tidy((first + i) * step));
+  let decimals = 4;
+  for (let d = 1; d <= 4; d++) {
+    if (Math.abs(step * 10 ** d - Math.round(step * 10 ** d)) < 1e-9) {
+      decimals = d;
+      break;
+    }
+  }
+  return { domain: [ticks[0], ticks[ticks.length - 1]] as [number, number], ticks, decimals };
+}
 
 function useCalendarToday(timeZone?: string): Date {
   const [now, setNow] = useState(() => new Date());
@@ -452,55 +515,81 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                     <CardTitle className="text-base">Holdings ({ccy})</CardTitle>
                   </CardHeader>
                   <CardContent className="overflow-x-auto p-0">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          {COLUMNS.map((c) => (
-                            <TableHead
-                              key={c.key}
-                              className={c.key === 'name' ? '' : 'text-right'}
-                              aria-sort={sort.key === c.key ? (sort.desc ? 'descending' : 'ascending') : 'none'}
-                            >
-                              <button
-                                type="button"
-                                className="inline-flex items-center gap-1 hover:underline"
-                                onClick={() => setSort((s) => ({ key: c.key, desc: s.key === c.key ? !s.desc : c.key !== 'name' }))}
+                    <TooltipProvider>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            {COLUMNS.map((c) => (
+                              <TableHead
+                                key={c.key}
+                                className={c.key === 'name' ? 'bg-card sticky left-0 z-[1]' : 'text-right'}
+                                aria-sort={sort.key === c.key ? (sort.desc ? 'descending' : 'ascending') : 'none'}
                               >
-                                {c.label}
-                                {sort.key === c.key && (sort.desc ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />)}
-                              </button>
-                            </TableHead>
-                          ))}
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {rows.map((l) => (
-                          <TableRow key={l.key}>
-                            <TableCell className="font-medium whitespace-nowrap">
-                              <span className="inline-flex items-center gap-1">
-                                {nameOf(l)}
-                                {!l.reconciled && (
-                                  <AlertTriangle
-                                    className="text-destructive h-4 w-4"
-                                    aria-label={`Does not reconcile (off by ${money.format(l.residual.toNumber())})`}
-                                  />
-                                )}
-                              </span>
-                              {l.kind === 'asset' && l.currency !== ccy && (
-                                <span className="text-muted-foreground ml-1 text-xs">{l.currency}</span>
-                              )}
-                            </TableCell>
-                            <ValueCells c={l} money={amount} signed={signedAmount} />
+                                <button
+                                  type="button"
+                                  className="inline-flex items-center gap-1 hover:underline"
+                                  onClick={() => setSort((s) => ({ key: c.key, desc: s.key === c.key ? !s.desc : c.key !== 'name' }))}
+                                >
+                                  {c.label}
+                                  {sort.key === c.key && (sort.desc ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />)}
+                                </button>
+                              </TableHead>
+                            ))}
                           </TableRow>
-                        ))}
-                      </TableBody>
-                      <TableFooter>
-                        <TableRow className="font-semibold">
-                          <TableCell>Total</TableCell>
-                          <ValueCells c={data.result.total} money={amount} signed={signedAmount} />
-                        </TableRow>
-                      </TableFooter>
-                    </Table>
+                        </TableHeader>
+                        <TableBody>
+                          {rows.map((l) => {
+                            const foreign = l.currency !== ccy;
+                            const move = foreign
+                              ? fxMoveLabel(data.input.fxToBase, l.currency, ccy, data.input.start, data.input.end)
+                              : null;
+                            return (
+                              <TableRow key={l.key}>
+                                <TableCell className="bg-card sticky left-0 z-[1] font-medium whitespace-nowrap">
+                                  <span className="inline-flex items-center gap-1">
+                                    {nameOf(l)}
+                                    {!l.reconciled && (
+                                      <AlertTriangle
+                                        className="text-destructive h-4 w-4"
+                                        aria-label={`Does not reconcile (off by ${money.format(l.residual.toNumber())})`}
+                                      />
+                                    )}
+                                  </span>
+                                  {move ? (
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <button
+                                          type="button"
+                                          className="text-muted-foreground ml-1 cursor-help text-xs underline decoration-dotted underline-offset-4"
+                                        >
+                                          {l.currency}
+                                        </button>
+                                      </TooltipTrigger>
+                                      <TooltipContent className="max-w-xs">{move}</TooltipContent>
+                                    </Tooltip>
+                                  ) : (
+                                    foreign &&
+                                    l.kind === 'asset' && <span className="text-muted-foreground ml-1 text-xs">{l.currency}</span>
+                                  )}
+                                </TableCell>
+                                <ValueCells
+                                  c={l}
+                                  money={amount}
+                                  signed={signedAmount}
+                                  notApplicable={{ price: l.kind === 'cash', income: l.kind === 'cash', fx: !foreign }}
+                                />
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                        <TableFooter className="bg-muted">
+                          <TableRow className="font-semibold">
+                            <TableCell className="bg-muted sticky left-0 z-[1]">Total</TableCell>
+                            <ValueCells c={data.result.total} money={amount} signed={signedAmount} />
+                          </TableRow>
+                        </TableFooter>
+                      </Table>
+                    </TooltipProvider>
                   </CardContent>
                 </Card>
               </>
@@ -512,23 +601,50 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   );
 }
 
-function ValueCells({ c, money, signed }: { c: Components; money: Intl.NumberFormat; signed: Intl.NumberFormat }) {
-  const cell = (d: Decimal, f: Intl.NumberFormat, colored = false, pp?: Decimal | null) => (
-    <TableCell className={`text-right tabular-nums ${colored ? signClass(d) : ''}`}>
-      {f.format(displayNum(d))}
-      {pp !== undefined && <div className={`text-xs ${(pp && signClass(pp)) || 'text-foreground'}`}>{fmtPct(pp?.toNumber(), '–')}</div>}
-    </TableCell>
-  );
+type NotApplicable = { price?: boolean; income?: boolean; fx?: boolean };
+
+/**
+ * `notApplicable` marks components that structurally can't exist on a line (price/income on cash, FX on
+ * base-currency lines). They render as a dash, but only while both the amount and its % are zero: nothing is hidden.
+ */
+function ValueCells({
+  c,
+  money,
+  signed,
+  notApplicable = {},
+}: {
+  c: Components;
+  money: Intl.NumberFormat;
+  signed: Intl.NumberFormat;
+  notApplicable?: NotApplicable;
+}) {
+  const cell = (d: Decimal, f: Intl.NumberFormat, opts: { colored?: boolean; pp?: Decimal | null; na?: boolean } = {}) => {
+    const { colored = false, pp, na = false } = opts;
+    if (na && displayNum(d) === 0 && (!pp || displayNum(pp) === 0)) {
+      return (
+        <TableCell className="text-muted-foreground text-right tabular-nums">
+          <span aria-hidden="true">–</span>
+          <span className="sr-only">Not applicable</span>
+        </TableCell>
+      );
+    }
+    return (
+      <TableCell className={`text-right tabular-nums ${toneClass(d, colored)}`}>
+        {f.format(displayNum(d))}
+        {pp !== undefined && <div className={`text-xs ${ppToneClass(pp)}`}>{fmtPct(pp?.toNumber(), '–')}</div>}
+      </TableCell>
+    );
+  };
   return (
     <>
       {cell(c.startValue, money)}
       {cell(c.endValue, money)}
       {cell(c.netFlows, signed)}
-      {cell(c.income, signed, true, c.incomePp)}
-      {cell(c.priceEffect, signed, true, c.pricePp)}
-      {cell(c.fxEffect, signed, true, c.fxPp)}
-      {cell(c.gain, signed, true)}
-      <TableCell className={`text-right tabular-nums ${c.contributionPp ? signClass(c.contributionPp) : ''}`}>
+      {cell(c.income, signed, { colored: true, pp: c.incomePp, na: notApplicable.income })}
+      {cell(c.priceEffect, signed, { colored: true, pp: c.pricePp, na: notApplicable.price })}
+      {cell(c.fxEffect, signed, { colored: true, pp: c.fxPp, na: notApplicable.fx })}
+      {cell(c.gain, signed, { colored: true })}
+      <TableCell className={`text-right tabular-nums ${ppToneClass(c.contributionPp)}`}>
         {fmtPct(c.contributionPp?.toNumber(), '–')}
       </TableCell>
     </>
@@ -560,6 +676,19 @@ function Summary({
               ? 'Average portfolio value was negative during this period (for example, due to missing cash deposits), so contributions cannot be computed.'
               : 'No capital was invested during this period, so contributions cannot be computed.'}
         </p>
+        <ul aria-label="Return breakdown" className="flex flex-wrap gap-x-8 gap-y-2">
+          {[
+            { label: 'Price', amount: total.priceEffect, pp: total.pricePp },
+            { label: 'FX', amount: total.fxEffect, pp: total.fxPp },
+            { label: 'Income', amount: total.income, pp: total.incomePp },
+          ].map((part) => (
+            <li key={part.label} className="flex items-baseline gap-2 text-sm">
+              <span className="text-muted-foreground">{part.label}</span>
+              <span className={`font-medium tabular-nums ${toneClass(part.amount, true)}`}>{signed.format(displayNum(part.amount))}</span>
+              <span className={`text-xs tabular-nums ${ppToneClass(part.pp)}`}>{fmtPct(part.pp?.toNumber(), '–')}</span>
+            </li>
+          ))}
+        </ul>
         <TooltipProvider>
           <div className="text-muted-foreground flex flex-wrap gap-x-8 gap-y-2 text-sm">
             <span>
@@ -608,11 +737,35 @@ function ContributionChart({ lines, nameOf }: { lines: LineResult[]; nameOf: (l:
       fx: l.fxPp?.toNumber() ?? 0,
       income: l.incomePp?.toNumber() ?? 0,
     }));
+  // Bars stack positives and negatives separately, so the axis must span the largest of each.
+  const stackExtent = data.reduce(
+    (acc, d) => {
+      const parts = [d.price, d.fx, d.income];
+      return {
+        min: Math.min(
+          acc.min,
+          parts.filter((v) => v < 0).reduce((a, v) => a + v, 0),
+        ),
+        max: Math.max(
+          acc.max,
+          parts.filter((v) => v > 0).reduce((a, v) => a + v, 0),
+        ),
+      };
+    },
+    { min: 0, max: 0 },
+  );
+  const { domain, ticks, decimals } = niceAxis(stackExtent.min, stackExtent.max);
+  const half = 0.5 * 10 ** -decimals;
   return (
-    <ChartContainer config={chartConfig} className="w-full" style={{ height: Math.max(160, data.length * 32 + 60) }}>
+    <ChartContainer config={chartConfig} className="w-full" style={{ height: Math.max(160, data.length * CHART_ROW_HEIGHT + 60) }}>
       <BarChart data={data} layout="vertical" stackOffset="sign" margin={{ left: 8, right: 16 }}>
         <CartesianGrid horizontal={false} strokeDasharray="3 3" />
-        <XAxis type="number" tickFormatter={(v: number) => `${(Math.abs(v) < 0.05 ? 0 : v).toFixed(1)}%`} />
+        <XAxis
+          type="number"
+          domain={domain}
+          ticks={ticks}
+          tickFormatter={(v: number) => `${(Math.abs(v) < half ? 0 : v).toFixed(decimals)}%`}
+        />
         <YAxis
           type="category"
           dataKey="name"
@@ -640,7 +793,8 @@ function ContributionChart({ lines, nameOf }: { lines: LineResult[]; nameOf: (l:
             />
           }
         />
-        <ChartLegend content={<ChartLegendContent />} />
+        {/* Recharts sorts legend items alphabetically; keep the bar stack's reading order instead. */}
+        <ChartLegend itemSorter={legendSorter} content={<ChartLegendContent />} />
         <Bar dataKey="price" stackId="c" fill="var(--color-price)" />
         <Bar dataKey="fx" stackId="c" fill="var(--color-fx)" />
         <Bar dataKey="income" stackId="c" fill="var(--color-income)" />
