@@ -21,6 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
   Skeleton,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -36,8 +37,8 @@ import {
 } from '@wealthfolio/ui';
 import { format, isValid, parseISO } from 'date-fns';
 import Decimal from 'decimal.js';
-import { AlertTriangle, ArrowDown, ArrowUp, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowDown, ArrowUp, Info, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AccountFilter } from '../components/attribution/account-filter';
 import { ContributionChart } from '../components/attribution/contribution-chart';
 import { CumulativeChart } from '../components/attribution/cumulative-chart';
@@ -89,8 +90,15 @@ interface Prefs {
   to?: string;
   groupBy: GroupBy;
   chartView: ChartView;
+  includeHoldingsAccounts?: boolean;
 }
-const DEFAULT_PREFS: Prefs = { period: 'YTD', accountIds: [], groupBy: 'holding', chartView: 'bars' };
+const DEFAULT_PREFS: Prefs = {
+  period: 'YTD',
+  accountIds: [],
+  groupBy: 'holding',
+  chartView: 'bars',
+  includeHoldingsAccounts: false,
+};
 
 function parsePrefs(raw: string | null): { prefs: Prefs; warning?: string } {
   if (!raw) return { prefs: DEFAULT_PREFS };
@@ -111,7 +119,9 @@ function parsePrefs(raw: string | null): { prefs: Prefs; warning?: string } {
   const to = from && rawTo && from > rawTo ? undefined : rawTo;
   const groupBy = isGroupBy(obj.groupBy) ? obj.groupBy : DEFAULT_PREFS.groupBy;
   const chartView = isChartView(obj.chartView) ? obj.chartView : DEFAULT_PREFS.chartView;
-  return { prefs: { period, accountIds, from, to, groupBy, chartView } };
+  const includeHoldingsAccounts =
+    typeof obj.includeHoldingsAccounts === 'boolean' ? obj.includeHoldingsAccounts : DEFAULT_PREFS.includeHoldingsAccounts;
+  return { prefs: { period, accountIds, from, to, groupBy, chartView, includeHoldingsAccounts } };
 }
 
 const PERIOD_LABELS: Record<(typeof PERIOD_VALUES)[number], string> = {
@@ -241,6 +251,9 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   const accountScopeKey = useMemo(() => (scopeAccountIds ? [...scopeAccountIds].sort().join(',') : ALL), [scopeAccountIds]);
   const groupBy: GroupBy = prefs?.groupBy ?? DEFAULT_PREFS.groupBy;
   const chartView: ChartView = prefs?.chartView ?? DEFAULT_PREFS.chartView;
+  const includeHoldingsAccounts = prefs?.includeHoldingsAccounts === true;
+  const includeHoldingsId = useId();
+  const hasHoldingsAccounts = base.data?.accounts.some((a) => a.trackingMode === 'HOLDINGS') ?? false;
   const custom = { from: parseDay(prefs?.from), to: parseDay(prefs?.to) };
   const range = prefs ? periodRange(prefs.period, today, custom) : undefined;
 
@@ -258,8 +271,16 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   const years = useMemo(() => availableYears(firstActivityDay, today), [firstActivityDay, today]);
 
   const reportKey = useMemo(
-    () => ['portfolio-insights', 'attribution', accountScopeKey, range?.start ?? 'inception', range?.end] as const,
-    [accountScopeKey, range?.start, range?.end],
+    () =>
+      [
+        'portfolio-insights',
+        'attribution',
+        accountScopeKey,
+        range?.start ?? 'inception',
+        range?.end,
+        includeHoldingsAccounts ? 'with-holdings' : 'tx-only',
+      ] as const,
+    [accountScopeKey, range?.start, range?.end, includeHoldingsAccounts],
   );
   const queryClient = useQueryClient();
   const fxFetcher = useMemo(() => createFxRateFetcher(ctx.api, queryClient), [ctx.api, queryClient]);
@@ -279,7 +300,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
       const loaded = await loadAttributionInput(
         ctx.api,
         base.data!,
-        { accountIds: scopeAccountIds, start: range!.start, end: range!.end },
+        { accountIds: scopeAccountIds, start: range!.start, end: range!.end, includeHoldingsAccounts },
         quoteHistory,
         fxFetcher,
       );
@@ -374,11 +395,11 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
             input: data.input,
             result: data.result,
             accounts: base.data?.accounts ?? [],
-            assetMeta: base.data?.assetMeta ?? {},
+            assetMeta: data.assetMeta,
             nameOf,
           })
         : [],
-    [data, groupBy, base.data?.accounts, base.data?.assetMeta, nameOf],
+    [data, groupBy, base.data?.accounts, nameOf],
   );
 
   const currencies = useMemo(() => [...new Set(rollupRows.map((r) => r.currency).filter((c) => c.length > 0))].sort(), [rollupRows]);
@@ -470,10 +491,11 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     [],
   );
 
+  const approxPrefixes = data ? data.approximateAccounts.map((n) => `Account "${n}" uses periodic snapshots;`) : [];
   const notices = data
     ? [
         ...data.excludedAccounts.map((n) => `Account "${n}" uses holdings tracking (no trade history) and is excluded.`),
-        ...data.warnings,
+        ...data.warnings.filter((w) => !approxPrefixes.some((p) => w.startsWith(p))),
         ...data.result.warnings,
         ...Object.entries(data.result.fxGaps).flatMap(([c, gs]) =>
           gs.map((g) => `${c} FX: no rate from ${g.from} to ${g.to} (${g.days} days).`),
@@ -551,6 +573,20 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               ))}
             </SelectContent>
           </Select>
+          {hasHoldingsAccounts && (
+            <div className="flex items-center gap-2">
+              <Switch
+                id={includeHoldingsId}
+                size="sm"
+                checked={includeHoldingsAccounts}
+                onCheckedChange={(checked) => savePrefs({ includeHoldingsAccounts: checked })}
+                aria-label="Include holdings-mode accounts (approx.)"
+              />
+              <label htmlFor={includeHoldingsId} className="cursor-pointer text-sm select-none">
+                Include holdings-mode accounts (approx.)
+              </label>
+            </div>
+          )}
           <Button
             size="sm"
             variant="outline"
@@ -632,6 +668,16 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                     {resync.isPending && (resync.variables?.length ?? 0) > 1 ? 'Re-syncing…' : 'Re-sync all'}
                   </Button>
                 </div>
+              </Alert>
+            )}
+            {data.approximateAccounts.length > 0 && (
+              <Alert variant="default">
+                <Info className="h-4 w-4" aria-hidden="true" />
+                <AlertTitle>Approximate holdings-mode attribution</AlertTitle>
+                <AlertDescription>
+                  {data.approximateAccounts.join(', ')}: changes between snapshots are treated as close-price flows (income and intra-period
+                  trades are approximate).
+                </AlertDescription>
               </Alert>
             )}
             {notices.length > 0 && (

@@ -2,6 +2,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { Holding, SnapshotInfo } from '@wealthfolio/addon-sdk';
 import Decimal from 'decimal.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as attributeModule from '../lib/attribution/attribute';
@@ -252,16 +253,23 @@ describe('AttributionPage', () => {
     expect(arrayPrefs.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('unexpected shape'));
     arrayPrefs.unmount();
 
-    // 2. Unknown period, invalid dates, and deleted accountId fall back safely without crashing.
+    // 2. Unknown period, invalid dates, non-boolean includeHoldingsAccounts, and deleted accountId fall back safely without crashing.
     const badFields = renderPage((deps) => {
       seedStandardPortfolio(deps);
       deps.api.storage.get.mockResolvedValue(
-        JSON.stringify({ period: 'BOGUS', accountId: 'deleted-acct', from: 'not-a-date', to: '2026-99-99' }),
+        JSON.stringify({
+          period: 'BOGUS',
+          accountId: 'deleted-acct',
+          from: 'not-a-date',
+          to: '2026-99-99',
+          includeHoldingsAccounts: 'yes',
+        }),
       );
     });
     expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
     expect(badFields.api.logger.warn).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'All accounts' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Include holdings-mode accounts (approx.)' })).not.toBeChecked();
     badFields.unmount();
 
     // 3. Saved inverted custom range drops `to` and prompts user to finish range.
@@ -1697,6 +1705,108 @@ describe('AttributionPage', () => {
       await user.selectOptions(screen.getByLabelText('Year'), 'YEAR:2025');
       expect(await screen.findByText('Close of 2024-12-31 → 2025-12-31')).toBeInTheDocument();
       expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"period":"YEAR:2025"'));
+    });
+  });
+
+  describe('Plan 4 holdings-mode snapshots', () => {
+    it('leaves includeHoldingsAccounts unchecked by default, skips snapshots.getAll, and shows holdings tracking exclusion note', async () => {
+      const { api } = renderPage(seedStandardPortfolio);
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+      const toggle = screen.getByRole('switch', { name: 'Include holdings-mode accounts (approx.)' });
+      expect(toggle).not.toBeChecked();
+      expect(api.snapshots.getAll).not.toHaveBeenCalled();
+
+      const dataNotes = screen.getByText('Data notes').parentElement!;
+      expect(within(dataNotes).getByText(/Old Snapshot.*holdings tracking/)).toBeInTheDocument();
+    });
+
+    it('persists includeHoldingsAccounts when toggled, fetches snapshots, classifies snapshot-only asset metadata, and displays approximate notice', async () => {
+      const user = userEvent.setup();
+      const { api } = renderPage((deps) => {
+        seedStandardPortfolio(deps);
+        deps.api.snapshots.getAll.mockResolvedValue([
+          {
+            id: 's-1',
+            snapshotDate: '2025-12-31',
+            source: 'MANUAL',
+            positionCount: 1,
+            cashCurrencyCount: 0,
+          } satisfies SnapshotInfo,
+        ]);
+        deps.api.snapshots.getByDate.mockResolvedValue([
+          {
+            id: 'h-snap',
+            holdingType: 'security',
+            accountId: 'a2',
+            quantity: 10,
+            localCurrency: 'SGD',
+            baseCurrency: 'SGD',
+            marketValue: { local: 1000, base: 1000 },
+            instrument: {
+              id: 'SNAP_ETF',
+              symbol: 'ES3',
+              name: 'STI ETF',
+              currency: 'SGD',
+              quoteMode: 'MARKET',
+            },
+          } as Holding,
+        ]);
+        deps.api.assets.getProfile.mockImplementation(async (id) =>
+          id === 'SNAP_ETF' ? makeAsset({ id, instrumentType: 'ETF', kind: 'INVESTMENT' }) : makeAsset({ id, instrumentType: 'EQUITY' }),
+        );
+        deps.api.quotes.getHistory.mockImplementation(async (id) => {
+          if (id === 'SNAP_ETF') {
+            return [
+              makeQuote({ assetId: 'SNAP_ETF', timestamp: '2025-12-31T00:00:00Z', close: 100, currency: 'SGD' }),
+              makeQuote({ assetId: 'SNAP_ETF', timestamp: '2026-03-20T00:00:00Z', close: 105, currency: 'SGD' }),
+            ];
+          }
+          if (id === 'LOCAL') {
+            return [
+              makeQuote({ assetId: 'LOCAL', timestamp: '2025-12-31T00:00:00Z', close: 40, currency: 'SGD' }),
+              makeQuote({ assetId: 'LOCAL', timestamp: '2026-03-20T00:00:00Z', close: 45, currency: 'SGD' }),
+            ];
+          }
+          return [
+            makeQuote({ assetId: 'LONG', timestamp: '2025-12-31T00:00:00Z', close: 100, currency: 'USD' }),
+            makeQuote({ assetId: 'LONG', timestamp: '2026-03-20T00:00:00Z', close: 110, currency: 'USD' }),
+          ];
+        });
+      });
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(api.snapshots.getAll).not.toHaveBeenCalled();
+
+      const toggle = screen.getByRole('switch', { name: 'Include holdings-mode accounts (approx.)' });
+      await user.click(toggle);
+
+      await waitFor(() => {
+        expect(api.snapshots.getAll).toHaveBeenCalledWith('a2', undefined, '2026-03-20');
+      });
+      expect(toggle).toBeChecked();
+      expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"includeHoldingsAccounts":true'));
+
+      const approxAlert = await screen.findByText(/changes between snapshots are treated as close-price flows/i);
+      const alertBox = approxAlert.closest('[role="alert"]')!;
+      expect(alertBox).toHaveTextContent('Old Snapshot');
+      expect(alertBox).toHaveTextContent(/income and intra-period trades are approximate/i);
+      expect(screen.queryByText(/holdings tracking/)).not.toBeInTheDocument();
+
+      // Snapshot holding is included in table and classified via data.assetMeta when grouped by Asset type.
+      expect(within(screen.getByRole('table')).getByText('ES3')).toBeInTheDocument();
+      await user.selectOptions(screen.getByLabelText('Group by'), 'assetType');
+      expect(await within(screen.getByRole('table')).findByText('ETF')).toBeInTheDocument();
+    });
+
+    it('hides includeHoldingsAccounts toggle when no HOLDINGS-mode account exists', async () => {
+      renderPage((deps) => {
+        seedStandardPortfolio(deps);
+        deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1', name: 'Main Brokerage', trackingMode: 'TRANSACTIONS' })]);
+      });
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(screen.queryByRole('switch', { name: 'Include holdings-mode accounts (approx.)' })).not.toBeInTheDocument();
     });
   });
 });
