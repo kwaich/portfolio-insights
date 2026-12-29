@@ -52,7 +52,7 @@ import { AlertTriangle, ArrowDown, ArrowUp } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { attribute } from '../lib/attribution/attribute';
 import type { Components, LineResult, PricePoint } from '../lib/attribution/types';
-import { calendarDay, loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
+import { calendarDay, createFxRateFetcher, loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
 import { isPeriod, periodRange, type Period } from '../lib/period';
 
 const PREFS_KEY = 'ui.prefs';
@@ -273,6 +273,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     [accountId, range?.start, range?.end],
   );
   const queryClient = useQueryClient();
+  const fxFetcher = useMemo(() => createFxRateFetcher(ctx.api, queryClient), [ctx.api, queryClient]);
   // Quote history doesn't depend on the period, so keep it across period changes. It sits under
   // the 'attribution' key so that a re-sync's invalidation marks it stale too.
   const quoteHistory = (assetId: string) =>
@@ -286,7 +287,13 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     enabled: !!range && !!base.data,
     staleTime: 5 * 60_000,
     queryFn: async () => {
-      const loaded = await loadAttributionInput(ctx.api, base.data!, { accountId, start: range!.start, end: range!.end }, quoteHistory);
+      const loaded = await loadAttributionInput(
+        ctx.api,
+        base.data!,
+        { accountId, start: range!.start, end: range!.end },
+        quoteHistory,
+        fxFetcher,
+      );
       return { ...loaded, result: attribute(loaded.input) };
     },
   });

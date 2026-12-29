@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeActivity, makeAsset, makeHostApi, makeQuote, makeSettings } from '../test/factories';
 import { attribute } from './attribution/attribute';
 import { addDays } from './attribution/series';
-import { calendarDay, loadAttributionInput, loadBase, loadTwr, resyncPrices } from './load';
+import { calendarDay, createFxRateFetcher, loadAttributionInput, loadBase, loadPerformance, loadTwr, resyncPrices } from './load';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -129,6 +129,7 @@ describe('loadAttributionInput', () => {
       accounts: [txAccount, holdAccount, unsetAccount],
       activities,
       multipliers: { AAPL: '1' },
+      assetMeta: {},
       profileErrors: { AAPL: 'profile warn', UNSET_ID: 'unset warn', OTHER: 'other warn' },
     };
 
@@ -193,6 +194,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'a1' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: { OLD: 'old warn' },
     };
     const getHistory = vi.fn(async (id: string): Promise<Quote[]> => {
@@ -233,6 +235,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'a1' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     };
     const getHistory = vi.fn(async (id: string): Promise<Quote[]> => {
@@ -262,6 +265,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'a1' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     };
 
@@ -368,6 +372,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'eur-acct', accountType: 'SECURITIES' }), makeAccount({ id: 'cc-acct', accountType: 'CREDIT_CARD' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     };
     const requestedCurrencies = new Set<string>();
@@ -395,6 +400,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'a1' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     });
 
@@ -721,6 +727,7 @@ describe('resyncPrices', () => {
         }),
       ],
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     };
     const loaded = await loadAttributionInput(hostApi, base, { start: '2026-01-05', end: '2026-01-10' }, async (id) =>
@@ -735,5 +742,168 @@ describe('resyncPrices', () => {
     const res = attribute(loaded.input);
     expect(res.lines.find((l) => l.key === 'asset:OPT')?.endValue.toNumber()).toBe(0);
     expect(res.lines.find((l) => l.key === 'asset:OPT')?.gain.toNumber()).toBe(-5);
+  });
+});
+
+describe('createFxRateFetcher', () => {
+  it('fetches only missing dates when expanding from 1M to 1Y and clears on attribution invalidation', async () => {
+    const { api, hostApi, queryClient } = makeHostApi();
+    api.exchangeRates.getRatesForDates.mockImplementation(async (pairs) => pairs.map((p) => ({ ...p, rate: 1.35, error: null })));
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+
+    const jan = ['2026-01-05', '2026-01-06'];
+    const r1 = await fetcher('USD', 'SGD', jan);
+    expect(r1).toHaveLength(2);
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(1);
+
+    const expanded = ['2026-01-03', '2026-01-04', '2026-01-05', '2026-01-06'];
+    const r2 = await fetcher('USD', 'SGD', expanded);
+    expect(r2.map((x) => x.date)).toEqual(expanded);
+    const secondCallPairs = api.exchangeRates.getRatesForDates.mock.calls[1][0];
+    expect(secondCallPairs.map((p) => p.date)).toEqual(['2026-01-03', '2026-01-04']);
+
+    await queryClient.invalidateQueries({ queryKey: ['portfolio-insights', 'attribution'] });
+    const r3 = await fetcher('USD', 'SGD', jan);
+    expect(r3).toHaveLength(2);
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not cache null/error rates, serves full cache hits without IPC, handles empty dates, and expires after staleTime', async () => {
+    vi.useFakeTimers();
+    const { api, hostApi, queryClient } = makeHostApi();
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+
+    expect(await fetcher('USD', 'SGD', [])).toEqual([]);
+    expect(api.exchangeRates.getRatesForDates).not.toHaveBeenCalled();
+
+    // First call: d1 succeeds, d2 fails transiently with null rate.
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.35, error: null },
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: null, error: 'timeout' },
+    ]);
+    const r1 = await fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+    expect(r1).toEqual([
+      { date: '2026-01-05', rate: 1.35, error: null },
+      { date: '2026-01-06', rate: null, error: 'timeout' },
+    ]);
+
+    // Second call: only d2 should be retried since d1 is cached and d2 was not cached.
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: 1.36, error: null },
+    ]);
+    const r2 = await fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+    expect(r2).toEqual([
+      { date: '2026-01-05', rate: 1.35, error: null },
+      { date: '2026-01-06', rate: 1.36, error: null },
+    ]);
+    expect(api.exchangeRates.getRatesForDates.mock.calls[1][0].map((p) => p.date)).toEqual(['2026-01-06']);
+
+    // Full cache hit avoids IPC completely.
+    const r3 = await fetcher('USD', 'SGD', ['2026-01-06', '2026-01-05']);
+    expect(r3.map((x) => x.date)).toEqual(['2026-01-06', '2026-01-05']);
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(2);
+
+    // After 5 minutes staleTime, cached map is treated as stale and refetches all requested dates.
+    vi.advanceTimersByTime(5 * 60_000);
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.37, error: null },
+    ]);
+    const r4 = await fetcher('USD', 'SGD', ['2026-01-05']);
+    expect(r4).toEqual([{ date: '2026-01-05', rate: 1.37, error: null }]);
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not write an empty cache entry when all requested rates return null', async () => {
+    const { api, hostApi, queryClient } = makeHostApi();
+    api.exchangeRates.getRatesForDates.mockResolvedValue([
+      { fromCurrency: 'EUR', toCurrency: 'SGD', date: '2026-01-05', rate: null, error: 'offline' },
+    ]);
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+
+    const r1 = await fetcher('EUR', 'SGD', ['2026-01-05']);
+    expect(r1).toEqual([{ date: '2026-01-05', rate: null, error: 'offline' }]);
+    expect(queryClient.getQueryData(['portfolio-insights', 'attribution', 'fx', 'SGD', 'EUR'])).toBeUndefined();
+  });
+
+  it('uses an injected FxRateFetcher in loadAttributionInput and records warnings for null rates', async () => {
+    const { api, hostApi } = makeHostApi();
+    api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+    api.activities.getAll.mockResolvedValue([
+      makeActivity({ accountId: 'a1', assetId: 'US1', currency: 'USD', date: new Date(2026, 0, 5) }),
+    ]);
+    const base = await loadBase(hostApi);
+    const customFx = vi.fn(async (_from: string, _to: string, dates: string[]) =>
+      dates.map((date, i) =>
+        i === 0 ? { date, rate: null, error: 'gap' } : i === 1 ? { date, rate: null, error: null } : { date, rate: 1.35, error: null },
+      ),
+    );
+
+    const loaded = await loadAttributionInput(
+      hostApi,
+      base,
+      { accountIds: [], accountId: 'a1', start: '2026-01-04', end: '2026-01-06' },
+      async () => [],
+      customFx,
+    );
+
+    expect(api.exchangeRates.getRatesForDates).not.toHaveBeenCalled();
+    expect(customFx).toHaveBeenCalledWith('USD', 'SGD', ['2026-01-04', '2026-01-05', '2026-01-06']);
+    expect(loaded.warnings).toContain('FX USD/SGD: gap');
+    expect(loaded.warnings).toContain('FX USD/SGD: no rate');
+    expect(loaded.input.fxToBase.USD).toEqual([{ date: '2026-01-06', value: 1.35 }]);
+  });
+});
+
+it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters by accountIds[]', async () => {
+  const { api, hostApi } = makeHostApi();
+  api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' }), makeAccount({ id: 'a2' }), makeAccount({ id: 'a3' })]);
+  api.activities.getAll.mockResolvedValue([
+    makeActivity({ accountId: 'a1', assetId: 'AAPL', assetSymbol: 'AAPL', assetName: 'Apple Inc.', date: new Date(2026, 0, 5) }),
+    makeActivity({ accountId: 'a2', assetId: 'MSFT', assetSymbol: 'MSFT', assetName: 'Microsoft Corp.', date: new Date(2026, 0, 5) }),
+    makeActivity({ accountId: 'a2', assetId: 'SAME', assetSymbol: 'SAME', assetName: 'SAME', date: new Date(2026, 0, 5) }),
+    makeActivity({ accountId: 'a2', assetId: 'FUND', assetSymbol: '0P0001AF7U', assetName: 'World Fund', date: new Date(2026, 0, 5) }),
+    makeActivity({ accountId: 'a3', assetId: 'GOOG', assetSymbol: 'GOOG', assetName: 'Alphabet Inc.', date: new Date(2026, 0, 5) }),
+  ]);
+  api.performance.calculateSummary.mockResolvedValue({
+    returns: { twr: 0.12, annualizedTwr: 0.11, irr: 0.1, annualizedIrr: 0.09 },
+    risk: { volatility: 0.15, maxDrawdown: -0.08, peakDate: '2026-01-02', troughDate: '2026-01-10', recoveryDate: null },
+  } as Awaited<ReturnType<typeof hostApi.performance.calculateSummary>>);
+
+  const base = await loadBase(hostApi);
+  expect(base.assetMeta.AAPL).toEqual({ instrumentType: 'EQUITY', kind: 'INVESTMENT' });
+
+  const loaded = await loadAttributionInput(
+    hostApi,
+    base,
+    { accountIds: ['a1', 'a2'], start: '2026-01-01', end: '2026-01-10' },
+    async () => [],
+  );
+  expect(loaded.accountIds).toEqual(['a1', 'a2']);
+  expect(loaded.fullNames).toEqual({ AAPL: 'Apple Inc.', MSFT: 'Microsoft Corp.' });
+  expect(loaded.twr).toBe(0.12);
+  expect(loaded.performance).toEqual({
+    twr: 0.12,
+    annualizedTwr: 0.11,
+    irr: 0.1,
+    annualizedIrr: 0.09,
+    volatility: 0.15,
+    maxDrawdown: -0.08,
+    peakDate: '2026-01-02',
+    troughDate: '2026-01-10',
+    recoveryDate: null,
+  });
+
+  // Missing risk section safely yields null risk fields.
+  api.performance.calculateSummary.mockResolvedValueOnce({ returns: { twr: 0.03 } } as never);
+  expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-01-10')).toEqual({
+    twr: 0.03,
+    annualizedTwr: null,
+    irr: null,
+    annualizedIrr: null,
+    volatility: null,
+    maxDrawdown: null,
+    peakDate: null,
+    troughDate: null,
+    recoveryDate: null,
   });
 });
