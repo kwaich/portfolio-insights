@@ -89,10 +89,11 @@ export function buildAttributionCsv(
   return [headers.join(','), ...rowLines, totalLine].join('\n');
 }
 
-export async function saveAttributionCsv(ctx: AddonContext, filename: string, csv: string): Promise<'saved' | 'copied'> {
+export async function saveAttributionCsv(ctx: AddonContext, filename: string, csv: string): Promise<'saved' | 'copied' | 'cancelled'> {
   if (typeof ctx.api.files?.openSaveDialog === 'function') {
     try {
-      await ctx.api.files.openSaveDialog(csv, filename);
+      const result = await ctx.api.files.openSaveDialog(csv, filename);
+      if (result === false || result === null) return 'cancelled';
       return 'saved';
     } catch {
       // Fall back to clipboard copy when the host rejects or does not support openSaveDialog.

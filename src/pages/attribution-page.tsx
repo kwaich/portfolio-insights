@@ -242,8 +242,10 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     const filtered = savedAccountIds.filter((id) => valid.has(id));
     return filtered.length === savedAccountIds.length ? savedAccountIds : filtered;
   }, [base.data, savedAccountIds]);
-  const savePrefs = (patch: Partial<Prefs>) =>
+  const savePrefs = (patch: Partial<Prefs>) => {
+    if (Object.keys(patch).some((k) => k !== 'chartView')) setSelection(null);
     updatePrefs({ ...(effectiveAccountIds !== savedAccountIds ? { accountIds: effectiveAccountIds } : {}), ...patch });
+  };
   const scopeAccountIds = useMemo(
     () => (prefs && effectiveAccountIds.length > 0 ? effectiveAccountIds : undefined),
     [prefs, effectiveAccountIds],
@@ -448,11 +450,12 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   };
 
   const handleExportCsv = async () => {
-    if (!data) return;
+    if (!data || isBalanceHidden) return;
     const csv = buildCsv();
     const filename = `portfolio-insights-${data.input.start}-to-${data.input.end}.csv`;
     try {
       const outcome = await saveAttributionCsv(ctx, filename, csv);
+      if (outcome === 'cancelled') return;
       ctx.api.toast.success(outcome === 'saved' ? `Saved ${filename}.` : 'CSV copied to clipboard.');
     } catch (e) {
       ctx.api.toast.error(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -460,7 +463,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   };
 
   const handleCopyCsv = async () => {
-    if (!data) return;
+    if (!data || isBalanceHidden) return;
     const csv = buildCsv();
     if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') {
       ctx.api.toast.error('Clipboard copy is not available in this environment.');
@@ -492,9 +495,14 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   );
 
   const approxPrefixes = data ? data.approximateAccounts.map((n) => `Account "${n}" uses periodic snapshots;`) : [];
+  const noSnapshotNames = new Set(
+    data ? data.excludedAccounts.filter((n) => data.warnings.some((w) => w.startsWith(`Account "${n}" has no snapshots`))) : [],
+  );
   const notices = data
     ? [
-        ...data.excludedAccounts.map((n) => `Account "${n}" uses holdings tracking (no trade history) and is excluded.`),
+        ...data.excludedAccounts
+          .filter((n) => !noSnapshotNames.has(n))
+          .map((n) => `Account "${n}" uses holdings tracking (no trade history) and is excluded.`),
         ...data.warnings.filter((w) => !approxPrefixes.some((p) => w.startsWith(p))),
         ...data.result.warnings,
         ...Object.entries(data.result.fxGaps).flatMap(([c, gs]) =>
@@ -676,7 +684,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                 <AlertTitle>Approximate holdings-mode attribution</AlertTitle>
                 <AlertDescription>
                   {data.approximateAccounts.join(', ')}: changes between snapshots are treated as close-price flows (income and intra-period
-                  trades are approximate).
+                  trades are approximate; stock splits across snapshot dates may be approximate).
                 </AlertDescription>
               </Alert>
             )}
@@ -754,6 +762,8 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                       showCashAndClosedToggles={groupBy === 'holding'}
                       onExportCsv={() => void handleExportCsv()}
                       onCopyCsv={() => void handleCopyCsv()}
+                      disableExport={isBalanceHidden}
+                      disableExportTitle={isBalanceHidden ? 'Disabled while balances are hidden' : undefined}
                     />
                   </CardHeader>
                   <CardContent className="overflow-x-auto p-0">
@@ -952,7 +962,12 @@ function ValueCells({
       </TableCell>
     );
   };
-  const incomeNa = Boolean(notApplicable.income) && displayNum(c.income) === 0 && (!c.incomePp || displayNum(c.incomePp) === 0);
+  const incomeNa =
+    Boolean(notApplicable.income) &&
+    displayNum(c.income) === 0 &&
+    (!c.incomePp || displayNum(c.incomePp) === 0) &&
+    c.grossIncome.isZero() &&
+    c.feesAndTaxes.isZero();
   const incomeCell =
     !incomeNa && !c.feesAndTaxes.isZero() ? (
       <TableCell className={`text-right tabular-nums ${moneyTone(c.income, true)}`}>
@@ -976,7 +991,7 @@ function ValueCells({
         <div className={`text-xs ${ppToneClass(c.incomePp)}`}>{fmtPct(c.incomePp?.toNumber(), '–')}</div>
       </TableCell>
     ) : (
-      cell(c.income, signed, { colored: true, pp: c.incomePp, na: notApplicable.income })
+      cell(c.income, signed, { colored: true, pp: c.incomePp, na: incomeNa })
     );
   return (
     <>

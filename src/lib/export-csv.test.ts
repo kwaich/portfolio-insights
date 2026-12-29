@@ -143,6 +143,14 @@ describe('export-csv', () => {
     const origNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText } }, configurable: true });
     try {
+      api.files.openSaveDialog.mockResolvedValueOnce(false);
+      expect(await saveAttributionCsv(ctx, 'report.csv', 'a,b')).toBe('cancelled');
+      expect(writeText).not.toHaveBeenCalled();
+
+      api.files.openSaveDialog.mockResolvedValueOnce(null);
+      expect(await saveAttributionCsv(ctx, 'report.csv', 'a,b')).toBe('cancelled');
+      expect(writeText).not.toHaveBeenCalled();
+
       api.files.openSaveDialog.mockRejectedValue(new Error('denied'));
       expect(await saveAttributionCsv(ctx, 'report.csv', 'a,b')).toBe('copied');
       expect(writeText).toHaveBeenCalledWith('a,b');

@@ -118,6 +118,7 @@ describe('HoldingDrawer', () => {
           { date: '2026-01-01', type: 'BUY', assetId: 'AAPL', quantity: '10', unitPrice: '100', currency: 'USD' }, // on start date: excluded
           { date: '2026-01-05', type: 'DIVIDEND', assetId: 'AAPL', amount: '25', currency: 'USD' },
           { date: '2026-01-08', type: 'SELL', assetId: 'AAPL', quantity: '5', unitPrice: '110', amount: '550', currency: 'USD' },
+          { date: '2026-01-10', type: 'SPLIT', assetId: 'AAPL', amount: '2', currency: 'USD' }, // on end date: included
           { date: '2026-01-11', type: 'TRANSFER_IN', assetId: 'AAPL', quantity: '1', currency: 'USD' }, // after end date: excluded
         ]}
         onResync={onResync}
@@ -129,6 +130,10 @@ describe('HoldingDrawer', () => {
     expect(screen.getByText(/USD 100\.00 → 110\.00/)).toBeInTheDocument();
     expect(screen.getByText('DIVIDEND')).toBeInTheDocument();
     expect(screen.getByText('SELL')).toBeInTheDocument();
+    const splitRow = screen.getByText('SPLIT').closest('tr')!;
+    expect(splitRow).toHaveTextContent('2×');
+    expect(splitRow).not.toHaveTextContent('USD 2.00');
+    expect(splitRow.querySelectorAll('td')[3]).toHaveTextContent('–');
     expect(screen.queryByText('BUY')).not.toBeInTheDocument();
     expect(screen.queryByText('TRANSFER_IN')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Re-sync prices' }));

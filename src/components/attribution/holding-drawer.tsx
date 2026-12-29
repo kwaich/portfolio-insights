@@ -36,6 +36,12 @@ function formatActivityMoney(raw: string | null | undefined, currency: string, m
   return Number.isFinite(n) ? `${currency} ${moneyAmtFmt.format(n)}` : raw;
 }
 
+function formatSplitRatio(raw: string | null | undefined): string {
+  if (raw == null || raw === '') return '–';
+  const n = Number(raw);
+  return Number.isFinite(n) ? `${qtyFmt.format(n)}×` : raw;
+}
+
 export function HoldingDrawer({
   line,
   name,
@@ -192,7 +198,9 @@ export function HoldingDrawer({
                       <TableCell>{a.type}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatQty(a.quantity)}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatActivityMoney(a.unitPrice, a.currency, maskMoney)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{formatActivityMoney(a.amount, a.currency, maskMoney)}</TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {a.type === 'SPLIT' ? formatSplitRatio(a.amount) : formatActivityMoney(a.amount, a.currency, maskMoney)}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

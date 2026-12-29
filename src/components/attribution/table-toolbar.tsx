@@ -16,6 +16,7 @@ export function TableToolbar({
   onExportCsv,
   onCopyCsv,
   disableExport = false,
+  disableExportTitle,
 }: {
   search: string;
   onSearchChange: (v: string) => void;
@@ -30,6 +31,7 @@ export function TableToolbar({
   onExportCsv: () => void;
   onCopyCsv: () => void;
   disableExport?: boolean;
+  disableExportTitle?: string;
 }): JSX.Element {
   const hideCashId = useId();
   const hideClosedId = useId();
@@ -76,11 +78,25 @@ export function TableToolbar({
         )}
       </div>
       <div className="flex items-center gap-2">
-        <Button variant="outline" size="sm" onClick={onExportCsv} disabled={disableExport} aria-label="Export CSV">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onExportCsv}
+          disabled={disableExport}
+          title={disableExport ? disableExportTitle : undefined}
+          aria-label="Export CSV"
+        >
           <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
           Export CSV
         </Button>
-        <Button variant="outline" size="sm" onClick={onCopyCsv} disabled={disableExport} aria-label="Copy CSV">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onCopyCsv}
+          disabled={disableExport}
+          title={disableExport ? disableExportTitle : undefined}
+          aria-label="Copy CSV"
+        >
           <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
           Copy CSV
         </Button>

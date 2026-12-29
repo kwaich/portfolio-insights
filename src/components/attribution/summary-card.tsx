@@ -28,6 +28,7 @@ export function SummaryCard({
   maskMoney?: boolean;
 }): JSX.Element {
   const fmtMoney = (d: Decimal) => (maskMoney ? MASK : signed.format(displayNum(d)));
+  const moneyTone = (d: Decimal) => (maskMoney ? '' : toneClass(d, true));
   const isMultiYear = diffDays(start, end) > 365;
   const hasIncomeTooltip = !total.feesAndTaxes.isZero();
   const hasRisk = performance != null && (performance.volatility != null || performance.maxDrawdown != null);
@@ -65,7 +66,7 @@ export function SummaryCard({
                   >
                     {part.label}
                   </span>
-                  <span className={`font-medium tabular-nums ${toneClass(part.amount, true)}`}>{fmtMoney(part.amount)}</span>
+                  <span className={`font-medium tabular-nums ${moneyTone(part.amount)}`}>{fmtMoney(part.amount)}</span>
                   <span className={`text-xs tabular-nums ${ppToneClass(part.pp)}`}>{fmtPct(part.pp?.toNumber(), '–')}</span>
                 </>
               );
@@ -108,7 +109,7 @@ export function SummaryCard({
               </TooltipContent>
             </Tooltip>
             <span>
-              Total gain <span className={`font-medium tabular-nums ${toneClass(total.gain, true)}`}>{fmtMoney(total.gain)}</span>
+              Total gain <span className={`font-medium tabular-nums ${moneyTone(total.gain)}`}>{fmtMoney(total.gain)}</span>
             </span>
             <Tooltip>
               <TooltipTrigger asChild>

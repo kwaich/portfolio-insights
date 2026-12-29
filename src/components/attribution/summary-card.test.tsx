@@ -73,7 +73,13 @@ describe('SummaryCard', () => {
       />,
     );
     expect(screen.getByText(/Currency moves contributed 0\.00% this period\./)).toBeInTheDocument();
-    expect(screen.getAllByText('••••').length).toBeGreaterThanOrEqual(4);
+    const masks = screen.getAllByText('••••');
+    expect(masks.length).toBeGreaterThanOrEqual(4);
+    for (const el of masks) {
+      expect(el).not.toHaveClass('text-success');
+      expect(el).not.toHaveClass('text-destructive');
+      expect(el).not.toHaveClass('text-muted-foreground');
+    }
     expect(screen.getByText(/Wealthfolio TWR/)).toBeInTheDocument();
     expect(screen.queryByText(/Annualized TWR/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Risk/)).not.toBeInTheDocument();

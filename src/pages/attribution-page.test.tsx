@@ -168,6 +168,7 @@ describe('AttributionPage', () => {
 
   afterEach(() => {
     setMockBalanceHidden(false);
+    mockToggleBalanceVisibility.mockClear();
     vi.useRealTimers();
   });
 
@@ -1365,20 +1366,50 @@ describe('AttributionPage', () => {
       expect(screen.getByRole('button', { name: 'Main Brokerage' })).toBeInTheDocument();
       expect(tbody().getByText('D05')).toBeInTheDocument();
       expect(tbody().queryByText('MSFT')).not.toBeInTheDocument();
+      await user.click(screen.getByRole('radio', { name: '1M' }));
+      await waitFor(() => {
+        expect(partial.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":["a1"]'));
+      });
       partial.unmount();
     });
 
     it('masks all monetary amounts when useBalancePrivacy is hidden, keeps % visible, and never calls toggleBalanceVisibility', async () => {
       const user = userEvent.setup();
       setMockBalanceHidden(true);
-      vi.mocked(attributeModule.attribute).mockReturnValueOnce(
-        fakeResult(
-          [
-            fakeLine({
-              id: 'LOCAL',
-              currency: 'SGD',
-              startValue: D(1000),
-              endValue: D(1200),
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      try {
+        vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+          fakeResult(
+            [
+              fakeLine({
+                id: 'LOCAL',
+                currency: 'SGD',
+                startValue: D(1000),
+                endValue: D(1200),
+                netFlows: D(50),
+                income: D(30),
+                grossIncome: D(40),
+                feesAndTaxes: D(-10),
+                priceEffect: D(120),
+                fxEffect: ZERO,
+                gain: D(150),
+                contributionPp: D(15),
+                pricePp: D(12),
+                fxPp: ZERO,
+                incomePp: D(3),
+                averageWeightPct: D(80),
+                standaloneReturnPct: D(15),
+                startPrice: D(40),
+                endPrice: D(45),
+                daily: [{ date: '2026-01-01', priceEffect: D(120), fxEffect: ZERO, income: D(30), gain: D(150), value: D(1200) }],
+              }),
+              fakeLine({ id: 'SGD', kind: 'cash', currency: 'SGD' }),
+            ],
+            {
+              startValue: D(1100),
+              endValue: D(1300),
               netFlows: D(50),
               income: D(30),
               grossIncome: D(40),
@@ -1390,86 +1421,113 @@ describe('AttributionPage', () => {
               pricePp: D(12),
               fxPp: ZERO,
               incomePp: D(3),
-              averageWeightPct: D(80),
-              standaloneReturnPct: D(15),
-              startPrice: D(40),
-              endPrice: D(45),
-            }),
-            fakeLine({ id: 'SGD', kind: 'cash', currency: 'SGD' }),
-          ],
-          {
-            startValue: D(1100),
-            endValue: D(1300),
-            netFlows: D(50),
-            income: D(30),
-            grossIncome: D(40),
-            feesAndTaxes: D(-10),
-            priceEffect: D(120),
-            fxEffect: ZERO,
-            gain: D(150),
-            contributionPp: D(15),
-            pricePp: D(12),
-            fxPp: ZERO,
-            incomePp: D(3),
-          },
-        ),
+            },
+          ),
+        );
+
+        const { api } = renderPage(seedStandardPortfolio);
+        expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+        // Summary masks money (Price, FX, Income, plus Gross income & Fees & taxes in tooltip) without sign/zero tone classes while keeping % visible.
+        const breakdown = within(screen.getByRole('list', { name: 'Return breakdown' }));
+        const breakdownMasks = breakdown.getAllByText('••••');
+        expect(breakdownMasks).toHaveLength(5);
+        for (const el of breakdownMasks) {
+          expect(el).not.toHaveClass('text-success');
+          expect(el).not.toHaveClass('text-destructive');
+          expect(el).not.toHaveClass('text-muted-foreground');
+        }
+        const totalGainSpan = screen.getByText('Total gain', { selector: 'span' }).querySelector('span')!;
+        expect(totalGainSpan).toHaveTextContent('••••');
+        expect(totalGainSpan).not.toHaveClass('text-success');
+        expect(totalGainSpan).not.toHaveClass('text-destructive');
+        expect(breakdown.getByText('+12.00%')).toHaveClass('text-success');
+        expect(breakdown.getByText('+3.00%')).toHaveClass('text-success');
+
+        // CSV Export and Copy are disabled and never emit unmasked data.
+        const exportBtn = screen.getByRole('button', { name: 'Export CSV' });
+        const copyBtn = screen.getByRole('button', { name: 'Copy CSV' });
+        expect(exportBtn).toBeDisabled();
+        expect(copyBtn).toBeDisabled();
+        expect(exportBtn).toHaveAttribute('title', 'Disabled while balances are hidden');
+        expect(copyBtn).toHaveAttribute('title', 'Disabled while balances are hidden');
+        await user.click(exportBtn);
+        await user.click(copyBtn);
+        expect(api.files.openSaveDialog).not.toHaveBeenCalled();
+        expect(writeText).not.toHaveBeenCalled();
+
+        // Table row masks Start, End, Net flows, Income (+ tooltip), Price effect, Gain, and omits money tone classes.
+        const row = cellsOf(rowOf('D05'));
+        for (const idx of [1, 2, 3, INCOME, PRICE, 7]) {
+          expect(row[idx]).toHaveTextContent('••••');
+          expect(row[idx]).not.toHaveClass('text-success');
+          expect(row[idx]).not.toHaveClass('text-destructive');
+        }
+        expect(row[PRICE]).toHaveTextContent('+12.00%');
+        expect(row[PRICE].querySelector('div')).toHaveClass('text-success');
+        expect(row[8]).toHaveTextContent('+15.00%');
+        expect(row[8]).toHaveClass('text-success');
+        expect(row[9]).toHaveTextContent('+80.00%');
+        expect(row[10]).toHaveTextContent('+15.00%');
+
+        const incomeTooltip = within(row[INCOME]).getByRole('tooltip');
+        expect(incomeTooltip).toHaveTextContent('••••');
+        expect(incomeTooltip).not.toHaveTextContent('40.00');
+        expect(incomeTooltip).not.toHaveTextContent('10.00');
+
+        // Footer Total masks monetary columns without coloring them, keeps % visible.
+        const footerCells = cellsOf(screen.getByRole('table').querySelector('tfoot tr')!);
+        for (const idx of [1, 2, 3, INCOME, PRICE, FX, 7]) {
+          expect(footerCells[idx]).toHaveTextContent('••••');
+          expect(footerCells[idx]).not.toHaveClass('text-success');
+          expect(footerCells[idx]).not.toHaveClass('text-destructive');
+        }
+        expect(footerCells[8]).toHaveTextContent('+15.00%');
+
+        // Structurally N/A dashes stay dashes on base cash.
+        const cashRow = cellsOf(rowOf('Cash SGD'));
+        expect(cashRow[PRICE]).toHaveTextContent('–');
+        expect(cashRow[FX]).toHaveTextContent('–');
+
+        // ContributionChart in base currency mode hides axis and masks tooltip values.
+        await user.click(screen.getByRole('button', { name: 'SGD' }));
+        expect(screen.getByTestId('x-axis-sample')).toHaveAttribute('data-hide', 'true');
+        expect(screen.getByTestId('chart-tooltip-content')).toHaveTextContent('••••');
+
+        // CumulativeChart in base currency mode hides Y axis and masks tooltip values.
+        await user.click(screen.getByRole('radio', { name: 'Over time' }));
+        expect(await screen.findByTestId('chart-line')).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: 'SGD' }));
+        expect(screen.getByTestId('y-axis-sample')).toHaveAttribute('data-hide', 'true');
+        expect(screen.getByTestId('chart-tooltip-content')).toHaveTextContent('••••');
+
+        // HoldingDrawer masks monetary values while keeping % move visible.
+        await user.click(within(rowOf('D05')).getByRole('button', { name: 'D05' }));
+        const dialog = await screen.findByRole('dialog');
+        expect(dialog).toHaveTextContent('•••• (+12.50%)');
+        expect(dialog).not.toHaveTextContent('150.00');
+
+        // Strictly read-only hook usage.
+        expect(mockToggleBalanceVisibility).not.toHaveBeenCalled();
+      } finally {
+        if (origClipboard) Object.defineProperty(navigator, 'clipboard', origClipboard);
+        else delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    });
+
+    it('masks reconciliation failure residuals in alert and row aria-label when balances are hidden', async () => {
+      setMockBalanceHidden(true);
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+        fakeResult([fakeLine({ id: 'BAD', currency: 'USD', residual: D(-5), reconciled: false })], { residual: D(-5), reconciled: false }),
       );
-
       renderPage(seedStandardPortfolio);
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
 
-      // Summary masks money (Price, FX, Income, plus Gross income & Fees & taxes in tooltip) while keeping % visible.
-      const breakdown = within(screen.getByRole('list', { name: 'Return breakdown' }));
-      expect(breakdown.getAllByText('••••')).toHaveLength(5);
-      expect(breakdown.getByText('+12.00%')).toHaveClass('text-success');
-      expect(breakdown.getByText('+3.00%')).toHaveClass('text-success');
-
-      // Table row masks Start, End, Net flows, Income (+ tooltip), Price effect, Gain, and omits money tone classes.
-      const row = cellsOf(rowOf('D05'));
-      for (const idx of [1, 2, 3, INCOME, PRICE, 7]) {
-        expect(row[idx]).toHaveTextContent('••••');
-        expect(row[idx]).not.toHaveClass('text-success');
-        expect(row[idx]).not.toHaveClass('text-destructive');
-      }
-      expect(row[PRICE]).toHaveTextContent('+12.00%');
-      expect(row[PRICE].querySelector('div')).toHaveClass('text-success');
-      expect(row[8]).toHaveTextContent('+15.00%');
-      expect(row[8]).toHaveClass('text-success');
-      expect(row[9]).toHaveTextContent('+80.00%');
-      expect(row[10]).toHaveTextContent('+15.00%');
-
-      const incomeTooltip = within(row[INCOME]).getByRole('tooltip');
-      expect(incomeTooltip).toHaveTextContent('••••');
-      expect(incomeTooltip).not.toHaveTextContent('40.00');
-      expect(incomeTooltip).not.toHaveTextContent('10.00');
-
-      // Footer Total masks monetary columns without coloring them, keeps % visible.
-      const footerCells = cellsOf(screen.getByRole('table').querySelector('tfoot tr')!);
-      for (const idx of [1, 2, 3, INCOME, PRICE, FX, 7]) {
-        expect(footerCells[idx]).toHaveTextContent('••••');
-        expect(footerCells[idx]).not.toHaveClass('text-success');
-        expect(footerCells[idx]).not.toHaveClass('text-destructive');
-      }
-      expect(footerCells[8]).toHaveTextContent('+15.00%');
-
-      // Structurally N/A dashes stay dashes on base cash.
-      const cashRow = cellsOf(rowOf('Cash SGD'));
-      expect(cashRow[PRICE]).toHaveTextContent('–');
-      expect(cashRow[FX]).toHaveTextContent('–');
-
-      // Chart in base currency mode hides axis and masks tooltip values.
-      await user.click(screen.getByRole('button', { name: 'SGD' }));
-      expect(screen.getByTestId('x-axis-sample')).toHaveAttribute('data-hide', 'true');
-      expect(screen.getByTestId('chart-tooltip-content')).toHaveTextContent('••••');
-
-      // HoldingDrawer masks monetary values while keeping % move visible.
-      await user.click(within(rowOf('D05')).getByRole('button', { name: 'D05' }));
-      const dialog = await screen.findByRole('dialog');
-      expect(dialog).toHaveTextContent('•••• (+12.50%)');
-      expect(dialog).not.toHaveTextContent('150.00');
-
-      // Strictly read-only hook usage.
-      expect(mockToggleBalanceVisibility).not.toHaveBeenCalled();
+      const alertTitle = await screen.findByText('Reconciliation failed');
+      const alert = alertTitle.closest('[role="alert"]')!;
+      expect(alert).toHaveTextContent('price + FX + income is off by ••••');
+      expect(alert).toHaveTextContent('Portfolio total is off from (end − start − external flows) by ••••');
+      expect(alert).not.toHaveTextContent('5.00');
+      expect(screen.getByLabelText('Does not reconcile (off by ••••)')).toBeInTheDocument();
     });
 
     it('filters rows with TableToolbar without altering footer totals and exports/copies filtered CSV', async () => {
@@ -1807,6 +1865,124 @@ describe('AttributionPage', () => {
 
       expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
       expect(screen.queryByRole('switch', { name: 'Include holdings-mode accounts (approx.)' })).not.toBeInTheDocument();
+    });
+
+    it('shows only the no-snapshots notice for a zero-snapshot HOLDINGS account when opted in', async () => {
+      const user = userEvent.setup();
+      renderPage((deps) => {
+        seedStandardPortfolio(deps);
+        deps.api.snapshots.getAll.mockResolvedValue([]);
+      });
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      await user.click(screen.getByRole('switch', { name: 'Include holdings-mode accounts (approx.)' }));
+
+      const dataNotes = (await screen.findByText('Data notes')).closest<HTMLElement>('[role="alert"]')!;
+      await waitFor(() => {
+        expect(within(dataNotes).getByText(/Old Snapshot.*has no snapshots on or before 2026-03-20/i)).toBeInTheDocument();
+      });
+      expect(within(dataNotes).queryByText(/no trade history/i)).not.toBeInTheDocument();
+    });
+  });
+
+  describe('final review fixes', () => {
+    it('does not reopen HoldingDrawer when switching period away and back', async () => {
+      const user = userEvent.setup();
+      renderPage(seedStandardPortfolio);
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      await user.click(within(rowOf('D05')).getByRole('button', { name: 'D05' }));
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+      await user.click(within(rowOf('D05')).getByRole('button', { name: 'D05' }));
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+      // Switch period away and close/clear; switching back must not reopen the drawer.
+      await user.click(screen.getByRole('radio', { name: '1M' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      await user.click(screen.getByRole('radio', { name: 'YTD' }));
+      expect(await screen.findByText('Close of 2025-12-31 → 2026-03-20')).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('renders offsetting cash grossIncome and feesAndTaxes instead of N/A dash', async () => {
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+        fakeResult([
+          fakeLine({
+            id: 'USD',
+            kind: 'cash',
+            currency: 'USD',
+            income: ZERO,
+            grossIncome: D(10),
+            feesAndTaxes: D(-10),
+            incomePp: ZERO,
+          }),
+        ]),
+      );
+      renderPage(seedStandardPortfolio);
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      const incomeCell = cellsOf(rowOf('Cash USD'))[INCOME];
+      expect(incomeCell).not.toHaveTextContent('–');
+      expect(within(incomeCell).queryByText('Not applicable')).not.toBeInTheDocument();
+      const tooltip = within(incomeCell).getByRole('tooltip');
+      expect(tooltip).toHaveTextContent('Gross income');
+      expect(tooltip).toHaveTextContent('+10.00');
+      expect(tooltip).toHaveTextContent('Fees & taxes');
+      expect(tooltip).toHaveTextContent('-10.00');
+    });
+
+    it('skips success toast when Export CSV save dialog is cancelled', async () => {
+      const user = userEvent.setup();
+      const { api } = renderPage((deps) => {
+        seedStandardPortfolio(deps);
+        deps.api.files.openSaveDialog.mockResolvedValue(false);
+      });
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Export CSV' }));
+      await waitFor(() => expect(api.files.openSaveDialog).toHaveBeenCalledTimes(1));
+      expect(api.toast.success).not.toHaveBeenCalled();
+    });
+
+    it('triggers api.market.sync when clicking Re-sync prices inside HoldingDrawer', async () => {
+      const user = userEvent.setup();
+      let emitComplete!: () => void;
+      const { api } = renderPage((deps) => {
+        deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+        deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+        deps.api.activities.getAll.mockResolvedValue([
+          makeActivity({
+            accountId: 'a1',
+            date: new Date(2025, 11, 31),
+            activityType: 'BUY',
+            assetId: 'GAP',
+            assetSymbol: 'GAPX',
+            quantity: '10',
+            unitPrice: '10',
+            currency: 'SGD',
+          }),
+        ]);
+        deps.api.quotes.getHistory.mockResolvedValue([
+          makeQuote({ assetId: 'GAP', timestamp: '2025-12-31T00:00:00Z', close: 10, currency: 'SGD' }),
+        ]);
+        deps.api.events.portfolio.onUpdateComplete.mockImplementation(async (cb) => {
+          emitComplete = () => cb({ event: 'complete', payload: undefined } as never);
+          return () => {};
+        });
+        deps.api.market.sync.mockResolvedValue(undefined);
+      });
+
+      expect(await screen.findByText('Missing prices (1 holding)')).toBeInTheDocument();
+      await user.click(within(rowOf('GAPX')).getByRole('button', { name: 'GAPX' }));
+      const dialog = await screen.findByRole('dialog');
+      await user.click(within(dialog).getByRole('button', { name: 'Re-sync prices' }));
+      await waitFor(() => expect(api.market.sync).toHaveBeenCalledWith(['GAP'], true));
+      emitComplete();
+      await waitFor(() => expect(api.toast.warning).toHaveBeenCalledWith(expect.stringContaining('still no prices')));
     });
   });
 });
