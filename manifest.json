@@ -83,6 +83,11 @@
       "category": "events",
       "functions": ["onUpdateComplete", "onUpdateError"],
       "purpose": "Know when a price re-sync has finished so the report can reload"
+    },
+    {
+      "category": "files",
+      "functions": ["openSaveDialog"],
+      "purpose": "Save the attribution table as a CSV file"
     }
   ],
   "keywords": ["wealthfolio", "addon"],

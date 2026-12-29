@@ -139,6 +139,9 @@ export function makeHostApi() {
         onUpdateError: vi.fn<HostAPI['events']['portfolio']['onUpdateError']>().mockResolvedValue(() => {}),
       },
     },
+    files: {
+      openSaveDialog: vi.fn<HostAPI['files']['openSaveDialog']>().mockResolvedValue(true),
+    },
     storage: {
       get: vi.fn<HostAPI['storage']['get']>().mockResolvedValue(null),
       set: vi.fn<HostAPI['storage']['set']>().mockResolvedValue(undefined),

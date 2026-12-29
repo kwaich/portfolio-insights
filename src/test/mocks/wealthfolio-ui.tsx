@@ -6,6 +6,7 @@ import {
   useEffect,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
+  type InputHTMLAttributes,
   type ReactNode,
   type TableHTMLAttributes,
   type TdHTMLAttributes,
@@ -133,6 +134,10 @@ export function DatePickerWithRange({
   );
 }
 
+export function Input({ type = 'text', ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  return <input type={type} {...props} />;
+}
+
 export function Page(props: DivProps) {
   return <div {...props} />;
 }
@@ -251,6 +256,20 @@ export function SheetDescription(props: HTMLAttributes<HTMLParagraphElement>) {
 
 export function Skeleton(props: DivProps) {
   return <div data-testid="skeleton" {...props} />;
+}
+
+export function Switch({
+  checked = false,
+  onCheckedChange,
+  size: _size,
+  type = 'button',
+  ...props
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onChange'> & {
+  checked?: boolean;
+  onCheckedChange?: (checked: boolean) => void;
+  size?: 'default' | 'sm' | null;
+}) {
+  return <button type={type} role="switch" aria-checked={checked} onClick={() => onCheckedChange?.(!checked)} {...props} />;
 }
 
 export function Table(props: TableHTMLAttributes<HTMLTableElement>) {
