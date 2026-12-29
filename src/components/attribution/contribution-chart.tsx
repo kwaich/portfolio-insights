@@ -15,7 +15,7 @@ import {
   type ChartConfig,
 } from '@wealthfolio/ui/chart';
 import Decimal from 'decimal.js';
-import { useMemo, useState, type JSX } from 'react';
+import { useMemo, useState, type ComponentProps, type JSX } from 'react';
 import type { RollupRow } from '../../lib/attribution/rollup';
 import { clampZero, niceAxis } from '../../lib/format';
 
@@ -34,7 +34,25 @@ const chartConfig = {
 
 const LEGEND_ORDER = ['price', 'fx', 'income'];
 // Module-level so the Legend gets a stable prop (recharts re-dispatches its settings when it changes).
-const legendSorter = (item: { dataKey?: unknown }) => LEGEND_ORDER.indexOf(String(item.dataKey));
+const legendSorter = (item: { dataKey?: unknown }) => {
+  const idx = LEGEND_ORDER.indexOf(String(item.dataKey));
+  return idx === -1 ? LEGEND_ORDER.length : idx;
+};
+
+type ChartLegendContentProps = ComponentProps<typeof ChartLegendContent>;
+type LegendPayloadItem = NonNullable<ChartLegendContentProps['payload']>[number] & { type?: string };
+
+/** Recharts forwards `legendType="none"` items into custom `content`; `@wealthfolio/ui` renders every item unless filtered. */
+function FilteredLegendContent({ payload, ...props }: Omit<ChartLegendContentProps, 'payload'> & { payload?: LegendPayloadItem[] }) {
+  return <ChartLegendContent {...props} payload={payload?.filter((item) => item.type !== 'none')} />;
+}
+
+type ChartTooltipContentProps = ComponentProps<typeof ChartTooltipContent>;
+
+/** Recharts' Tooltip forwards `tooltipType="none"` Scatter entries (value + category name) into `content`; strip them here. */
+function FilteredTooltipContent({ payload, ...props }: ChartTooltipContentProps) {
+  return <ChartTooltipContent {...props} payload={payload?.filter((item) => item.type !== 'none')} />;
+}
 
 interface ChartRow {
   name: string;
@@ -265,7 +283,7 @@ export function ContributionChart({
           <ReferenceLine x={0} stroke="var(--border)" />
           <ChartTooltip
             content={
-              <ChartTooltipContent
+              <FilteredTooltipContent
                 formatter={(v, name, item) => {
                   const key = String(name ?? '');
                   const rowPayload = item?.payload as { net?: unknown } | undefined;
@@ -289,7 +307,7 @@ export function ContributionChart({
             }
           />
           {/* Recharts sorts legend items alphabetically; keep the bar stack's reading order instead. */}
-          <ChartLegend itemSorter={legendSorter} content={<ChartLegendContent />} />
+          <ChartLegend itemSorter={legendSorter} content={<FilteredLegendContent />} />
           <Bar dataKey="price" stackId="c" fill="var(--color-price)" />
           <Bar dataKey="fx" stackId="c" fill="var(--color-fx)" />
           <Bar dataKey="income" stackId="c" fill="var(--color-income)" />

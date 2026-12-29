@@ -110,13 +110,17 @@ describe('ContributionChart', () => {
     expect(chart).toHaveAttribute('data-layout', 'vertical');
     expect(screen.getByTestId('chart-scatter')).toHaveAttribute('data-key', 'net');
     expect(screen.getByTestId('chart-legend')).toHaveAttribute('data-legend-order', 'price,fx,income');
+    expect(screen.getByTestId('chart-legend-content')).toHaveAttribute('data-legend-keys', 'price,fx,income');
 
-    // Tooltip renders Price, FX, Income, and appends Net total
+    // Tooltip renders Price, FX, Income, and appends Net total (stripping Scatter's type="none" net/name entries)
     const tooltip = screen.getByTestId('chart-tooltip-content');
+    const tooltipItems = Array.from(tooltip.querySelectorAll('[data-tooltip-item]')).map((el) => el.getAttribute('data-tooltip-item'));
+    expect(tooltipItems).toEqual(['price', 'fx', 'income']);
     expect(tooltip).toHaveTextContent('Price');
     expect(tooltip).toHaveTextContent('FX');
     expect(tooltip).toHaveTextContent('Income');
     expect(tooltip).toHaveTextContent('Net total');
+    expect(tooltip.textContent?.match(/Net total/g)).toHaveLength(1);
     expect(tooltip.textContent?.indexOf('Income')).toBeLessThan(tooltip.textContent?.indexOf('Net total') ?? -1);
 
     // Default view: 6 top + Other (3) + 6 bottom = 13 entries; all-zero rows including Cash USD excluded

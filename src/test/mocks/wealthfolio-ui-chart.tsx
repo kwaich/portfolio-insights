@@ -1,23 +1,52 @@
-import { Children, createContext, isValidElement, useContext, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import {
+  Children,
+  cloneElement,
+  createContext,
+  isValidElement,
+  useContext,
+  type CSSProperties,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 
 export type ChartConfig = Record<string, { label?: string; color?: string }>;
 
-const ChartDataContext = createContext<Array<Record<string, unknown>>>([]);
-const ChartSeriesContext = createContext<string[]>(['price', 'fx', 'income']);
+type SeriesMeta = {
+  kind: 'bar' | 'area' | 'line' | 'scatter';
+  dataKey: string;
+  legendType?: string;
+  tooltipType?: string;
+};
 
-function collectSeriesKeys(children: ReactNode): string[] {
-  const keys: string[] = [];
+const ChartDataContext = createContext<Array<Record<string, unknown>>>([]);
+const ChartSeriesMetaContext = createContext<SeriesMeta[]>([
+  { kind: 'bar', dataKey: 'price' },
+  { kind: 'bar', dataKey: 'fx' },
+  { kind: 'bar', dataKey: 'income' },
+]);
+
+function collectSeriesMeta(children: ReactNode): SeriesMeta[] {
+  const metas: SeriesMeta[] = [];
   Children.forEach(children, (child) => {
-    if (!isValidElement<{ dataKey?: unknown; legendType?: unknown }>(child)) return;
-    if (
-      (child.type === Bar || child.type === Area || child.type === Line || child.type === Scatter) &&
-      child.props.legendType !== 'none' &&
-      typeof child.props.dataKey === 'string'
-    ) {
-      keys.push(child.props.dataKey);
-    }
+    if (!isValidElement<{ dataKey?: unknown; legendType?: unknown; tooltipType?: unknown }>(child)) return;
+    if (typeof child.props.dataKey !== 'string') return;
+    const kind =
+      child.type === Bar ? 'bar' : child.type === Area ? 'area' : child.type === Line ? 'line' : child.type === Scatter ? 'scatter' : null;
+    if (!kind) return;
+    metas.push({
+      kind,
+      dataKey: child.props.dataKey,
+      legendType: typeof child.props.legendType === 'string' ? child.props.legendType : undefined,
+      tooltipType: typeof child.props.tooltipType === 'string' ? child.props.tooltipType : undefined,
+    });
   });
-  return keys.length > 0 ? keys : ['price', 'fx', 'income'];
+  return metas.length > 0
+    ? metas
+    : [
+        { kind: 'bar', dataKey: 'price' },
+        { kind: 'bar', dataKey: 'fx' },
+        { kind: 'bar', dataKey: 'income' },
+      ];
 }
 
 export function ChartContainer({
@@ -47,14 +76,14 @@ export function BarChart({
   margin?: Record<string, number>;
   children?: ReactNode;
 }) {
-  const keys = collectSeriesKeys(children);
+  const metas = collectSeriesMeta(children);
   return (
     <ChartDataContext.Provider value={data}>
-      <ChartSeriesContext.Provider value={keys}>
+      <ChartSeriesMetaContext.Provider value={metas}>
         <div data-testid="bar-chart" data-chart-data={JSON.stringify(data)}>
           {children}
         </div>
-      </ChartSeriesContext.Provider>
+      </ChartSeriesMetaContext.Provider>
     </ChartDataContext.Provider>
   );
 }
@@ -70,14 +99,14 @@ export function ComposedChart({
   margin?: Record<string, number>;
   children?: ReactNode;
 }) {
-  const keys = collectSeriesKeys(children);
+  const metas = collectSeriesMeta(children);
   return (
     <ChartDataContext.Provider value={data}>
-      <ChartSeriesContext.Provider value={keys}>
+      <ChartSeriesMetaContext.Provider value={metas}>
         <div data-testid="composed-chart" data-chart-data={JSON.stringify(data)} data-layout={layout}>
           {children}
         </div>
-      </ChartSeriesContext.Provider>
+      </ChartSeriesMetaContext.Provider>
     </ChartDataContext.Provider>
   );
 }
@@ -171,29 +200,71 @@ export function YAxis({
   return null;
 }
 
+type TooltipPayloadItem = {
+  name: string;
+  dataKey: string;
+  value: unknown;
+  payload: Record<string, unknown>;
+  type?: string;
+};
+
 export function ChartTooltip({ content }: { content?: ReactNode }) {
-  return <div data-testid="chart-tooltip">{content}</div>;
+  const data = useContext(ChartDataContext);
+  const metas = useContext(ChartSeriesMetaContext);
+  const firstRow = data[0] ?? {};
+  const hasScatter = metas.some((m) => m.kind === 'scatter');
+  const sampleValue = (key: string) => {
+    if (key === 'price') return 1.234;
+    if (key === 'fx') return -0.001;
+    if (key === 'income') return 0.25;
+    return firstRow[key] ?? 0.5;
+  };
+  const simulatedPayload: TooltipPayloadItem[] = metas.flatMap((m) => {
+    if (m.kind === 'scatter') {
+      return [
+        { name: m.dataKey, dataKey: m.dataKey, value: firstRow[m.dataKey] ?? 1.5, payload: firstRow, type: m.tooltipType },
+        { name: 'name', dataKey: 'name', value: firstRow.name ?? 'Sample', payload: firstRow, type: m.tooltipType },
+      ];
+    }
+    return [{ name: m.dataKey, dataKey: m.dataKey, value: sampleValue(m.dataKey), payload: firstRow, type: m.tooltipType }];
+  });
+  if (!hasScatter) {
+    simulatedPayload.push({ name: 'customKey', dataKey: 'customKey', value: 0.5, payload: firstRow });
+  }
+  const renderedContent = isValidElement<{ payload?: TooltipPayloadItem[] }>(content)
+    ? cloneElement(content, { payload: simulatedPayload })
+    : content;
+  return <div data-testid="chart-tooltip">{renderedContent}</div>;
 }
 
 export function ChartTooltipContent({
   formatter,
+  payload,
 }: {
   formatter?: (value: unknown, name: string, item?: { payload?: Record<string, unknown> }, index?: number, payload?: unknown) => ReactNode;
+  payload?: TooltipPayloadItem[];
 }) {
   const data = useContext(ChartDataContext);
   if (!formatter) return null;
   const firstRow = data[0] ?? {};
+  const items: TooltipPayloadItem[] = payload ?? [
+    { name: 'price', dataKey: 'price', value: 1.234, payload: firstRow },
+    { name: 'fx', dataKey: 'fx', value: -0.001, payload: firstRow },
+    { name: 'income', dataKey: 'income', value: 0.25, payload: firstRow },
+    { name: 'customKey', dataKey: 'customKey', value: 0.5, payload: firstRow },
+  ];
   return (
     <div data-testid="chart-tooltip-content">
-      {formatter(1.234, 'price', { payload: firstRow }, 0, firstRow)}
-      {formatter(-0.001, 'fx', { payload: firstRow }, 1, firstRow)}
-      {formatter(0.25, 'income', { payload: firstRow }, 2, firstRow)}
-      {formatter(0.5, 'customKey', { payload: firstRow }, 3, firstRow)}
+      {items.map((item, idx) => (
+        <div key={`${item.dataKey}-${idx}`} data-tooltip-item={item.name}>
+          {formatter(item.value, item.name, { payload: item.payload }, idx, items)}
+        </div>
+      ))}
     </div>
   );
 }
 
-type LegendItem = { dataKey: string; value: string };
+type LegendItem = { dataKey: string; value: string; type?: string };
 
 /** Emulates recharts' Legend ordering: alphabetical by default, `itemSorter` overrides, `null` keeps bar order. */
 export function ChartLegend({
@@ -203,23 +274,37 @@ export function ChartLegend({
   content?: ReactNode;
   itemSorter?: 'value' | 'dataKey' | ((item: LegendItem) => number | string) | null;
 }) {
-  const keys = useContext(ChartSeriesContext);
-  const items: LegendItem[] = keys.map((k) => ({ dataKey: k, value: k }));
+  const metas = useContext(ChartSeriesMetaContext);
+  const items: LegendItem[] = metas.map((m) => ({
+    dataKey: m.dataKey,
+    value: m.dataKey,
+    ...(m.legendType ? { type: m.legendType } : {}),
+  }));
   let ordered = [...items].sort((a, b) => a.value.localeCompare(b.value));
   if (itemSorter === null) ordered = items;
   else if (typeof itemSorter === 'function') {
     const sorter = itemSorter;
     ordered = [...items].sort((a, b) => (sorter(a) < sorter(b) ? -1 : sorter(a) > sorter(b) ? 1 : 0));
   }
+  const renderedContent = isValidElement<{ payload?: LegendItem[] }>(content) ? cloneElement(content, { payload: ordered }) : content;
+  const visibleOrder = ordered
+    .filter((i) => i.type !== 'none')
+    .map((i) => i.dataKey)
+    .join(',');
   return (
-    <div data-testid="chart-legend" data-legend-order={ordered.map((i) => i.dataKey).join(',')}>
-      {content}
+    <div data-testid="chart-legend" data-legend-order={visibleOrder}>
+      {renderedContent}
     </div>
   );
 }
 
-export function ChartLegendContent() {
-  return null;
+export function ChartLegendContent({ payload }: { payload?: Array<{ dataKey?: unknown; value?: unknown; type?: string }> }) {
+  if (!payload || payload.length === 0) return null;
+  return (
+    <div data-testid="chart-legend-content" data-legend-keys={payload.map((i) => String(i.dataKey ?? '')).join(',')}>
+      {payload.map((i) => String(i.value ?? i.dataKey ?? '')).join(', ')}
+    </div>
+  );
 }
 
 export function CartesianGrid(_props: { horizontal?: boolean; vertical?: boolean; strokeDasharray?: string }) {
