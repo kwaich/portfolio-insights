@@ -1,6 +1,9 @@
 import {
   Children,
+  createContext,
   isValidElement,
+  useContext,
+  useEffect,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
   type ReactNode,
@@ -47,6 +50,22 @@ export function AnimatedToggleGroup<T extends string>({
         </button>
       ))}
     </div>
+  );
+}
+
+export function Badge({
+  variant,
+  asChild: _asChild,
+  children,
+  ...props
+}: HTMLAttributes<HTMLSpanElement> & {
+  variant?: 'default' | 'destructive' | 'success' | 'warning' | 'outline' | 'secondary' | 'info' | null;
+  asChild?: boolean;
+}) {
+  return (
+    <span data-variant={variant ?? undefined} {...props}>
+      {children}
+    </span>
   );
 }
 
@@ -181,6 +200,53 @@ export function Select({
       ))}
     </select>
   );
+}
+
+const SheetContext = createContext<{ onOpenChange?: (open: boolean) => void }>({});
+
+export function Sheet({ open, onOpenChange, children }: { open?: boolean; onOpenChange?: (open: boolean) => void; children?: ReactNode }) {
+  useEffect(() => {
+    if (open === false || !onOpenChange) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onOpenChange(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onOpenChange]);
+
+  if (open === false) return null;
+  return <SheetContext.Provider value={{ onOpenChange }}>{children}</SheetContext.Provider>;
+}
+
+export function SheetContent({
+  side: _side,
+  showCloseButton = true,
+  children,
+  ...props
+}: DivProps & { side?: 'top' | 'bottom' | 'left' | 'right' | null; showCloseButton?: boolean }) {
+  const { onOpenChange } = useContext(SheetContext);
+  return (
+    <div role="dialog" aria-modal="true" {...props}>
+      {children}
+      {showCloseButton && (
+        <button type="button" aria-label="Close" onClick={() => onOpenChange?.(false)}>
+          Close
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function SheetHeader(props: DivProps) {
+  return <div {...props} />;
+}
+
+export function SheetTitle(props: HTMLAttributes<HTMLHeadingElement>) {
+  return <h2 {...props} />;
+}
+
+export function SheetDescription(props: HTMLAttributes<HTMLParagraphElement>) {
+  return <p {...props} />;
 }
 
 export function Skeleton(props: DivProps) {

@@ -40,12 +40,32 @@ export function BarChart({
   );
 }
 
+export function ComposedChart({
+  data,
+  children,
+}: {
+  data: Array<Record<string, unknown>>;
+  layout?: string;
+  stackOffset?: string;
+  margin?: Record<string, number>;
+  children?: ReactNode;
+}) {
+  return (
+    <ChartDataContext.Provider value={data}>
+      <div data-testid="composed-chart" data-chart-data={JSON.stringify(data)}>
+        {children}
+      </div>
+    </ChartDataContext.Provider>
+  );
+}
+
 export function XAxis({
   tickFormatter,
   domain,
   ticks,
 }: {
   type?: string;
+  dataKey?: string;
   domain?: [number, number];
   ticks?: number[];
   tickFormatter?: (v: number) => string;
@@ -66,6 +86,7 @@ export function YAxis({
   width?: number;
   tickLine?: boolean;
   axisLine?: boolean;
+  tickFormatter?: (v: number) => string;
   tick?: (props: { x: number | string; y: number | string; payload: { value: string } }) => ReactElement;
 }) {
   const data = useContext(ChartDataContext);
@@ -122,14 +143,22 @@ export function ChartLegendContent() {
   return null;
 }
 
-export function CartesianGrid(_props: { horizontal?: boolean; strokeDasharray?: string }) {
+export function CartesianGrid(_props: { horizontal?: boolean; vertical?: boolean; strokeDasharray?: string }) {
   return null;
 }
 
-export function ReferenceLine(_props: { x?: number; stroke?: string }) {
+export function ReferenceLine(_props: { x?: number; y?: number; stroke?: string }) {
   return null;
 }
 
 export function Bar(_props: { dataKey?: string; stackId?: string; fill?: string }) {
   return null;
+}
+
+export function Area({ dataKey }: { dataKey?: string; [key: string]: unknown }) {
+  return <span data-testid="chart-area" data-key={dataKey} />;
+}
+
+export function Line({ dataKey }: { dataKey?: string; [key: string]: unknown }) {
+  return <span data-testid="chart-line" data-key={dataKey} />;
 }
