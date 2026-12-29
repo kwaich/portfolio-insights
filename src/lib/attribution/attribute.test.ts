@@ -17,8 +17,12 @@ const quotes = (currency: string, ...closes: [string, number][]) => ({
 function run(input: Partial<AttributionInput> & Pick<AttributionInput, 'activities'>): AttributionResult {
   const r = attribute({ baseCurrency: 'SGD', start: D0, end: D1, quotes: {}, fxToBase: {}, ...input });
   // Reconciliation must hold in every scenario.
-  for (const l of r.lines) expect(l.reconciled, `${l.key} residual ${l.residual}`).toBe(true);
+  for (const l of r.lines) {
+    expect(l.reconciled, `${l.key} residual ${l.residual}`).toBe(true);
+    expect(l.grossIncome.plus(l.feesAndTaxes).equals(l.income), `${l.key} grossIncome + feesAndTaxes !== income`).toBe(true);
+  }
   expect(r.total.reconciled, `total residual ${r.total.residual}`).toBe(true);
+  expect(r.total.grossIncome.plus(r.total.feesAndTaxes).equals(r.total.income), 'total grossIncome + feesAndTaxes !== income').toBe(true);
   // Contributions sum to the portfolio total.
   if (r.total.contributionPp) {
     const s = r.lines.reduce((a, l) => a + l.contributionPp!.toNumber(), 0);
@@ -1417,5 +1421,65 @@ describe('extended Wealthfolio activity types', () => {
     expect(line(r, 'cash:SGD').netFlows.toNumber()).toBe(-4 - 75);
     expect(r.total.externalFlows.toNumber()).toBe(-75);
     expect(r.warnings).toEqual([]);
+  });
+
+  it('separates grossIncome from feesAndTaxes across dividends, withholding tax, ADR fees, credit-card interest, and refunds', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000' }),
+        act({ date: D0, type: 'BUY', assetId: 'ADR', quantity: '10', unitPrice: '100' }),
+        act({ date: D1, type: 'DIVIDEND', assetId: 'ADR', amount: '50' }),
+        act({ date: D1, type: 'TAX', assetId: 'ADR', amount: '7.5' }),
+        act({ date: D1, type: 'FEE', assetId: 'ADR', amount: '2.5' }),
+        act({ date: D1, type: 'CREDIT', subtype: 'FEE_REFUND', assetId: 'ADR', amount: '1' }),
+        act({ date: D1, type: 'TAX', amount: '4' }),
+        act({ date: D1, type: 'CREDIT', subtype: 'TAX_REFUND', amount: '1' }),
+        act({ date: D1, type: 'INTEREST', accountType: 'CREDIT_CARD', amount: '6' }),
+      ],
+      quotes: { ADR: quotes('SGD', [D0, 100], [D1, 100]) },
+    });
+    const adr = line(r, 'asset:ADR');
+    expect(adr.grossIncome.toNumber()).toBe(50);
+    expect(adr.feesAndTaxes.toNumber()).toBe(-9);
+    expect(adr.income.toNumber()).toBe(41);
+
+    const cash = line(r, 'cash:SGD');
+    expect(cash.grossIncome.toNumber()).toBe(0);
+    expect(cash.feesAndTaxes.toNumber()).toBe(-9);
+    expect(cash.income.toNumber()).toBe(-9);
+
+    expect(r.total.grossIncome.toNumber()).toBe(50);
+    expect(r.total.feesAndTaxes.toNumber()).toBe(-18);
+    expect(r.total.income.toNumber()).toBe(32);
+  });
+
+  it('classifies liability interest accruals, transfer/conversion fees, DRIP, and non-refund credits into grossIncome vs feesAndTaxes', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000' }),
+        act({ date: D0, type: 'BUY', assetId: 'EQ', quantity: '10', unitPrice: '100' }),
+        act({ date: D1, type: 'DIVIDEND', subtype: 'DRIP', assetId: 'EQ', quantity: '1', amount: '100' }),
+        act({ date: D1, type: 'TRANSFER_OUT', assetId: 'EQ', quantity: '2', fee: '3' }),
+        act({ date: D1, type: 'CONVERSION_OUT', assetId: 'EQ', quantity: '2', fee: '2' }),
+        act({ date: D1, type: 'INTEREST', subtype: 'LIABILITY_INTEREST_ACCRUAL', amount: '10' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'LIABILITY_INTEREST_ACCRUAL', assetId: 'EQ', amount: '0', fee: '4' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'LIABILITY_INTEREST_ACCRUAL', amount: '6' }),
+        act({ date: D1, type: 'CREDIT', subtype: 'REBATE', amount: '8', isExternal: false }),
+      ],
+      quotes: { EQ: quotes('SGD', [D0, 100], [D1, 100]) },
+    });
+    const eq = line(r, 'asset:EQ');
+    expect(eq.grossIncome.toNumber()).toBe(100);
+    expect(eq.feesAndTaxes.toNumber()).toBe(-9); // -3 transfer fee - 2 conversion fee - 4 accrual
+    expect(eq.income.toNumber()).toBe(91);
+
+    const cash = line(r, 'cash:SGD');
+    expect(cash.grossIncome.toNumber()).toBe(8);
+    expect(cash.feesAndTaxes.toNumber()).toBe(-16); // -10 INTEREST accrual - 6 ADJUSTMENT accrual
+    expect(cash.income.toNumber()).toBe(-8);
+
+    expect(r.total.grossIncome.toNumber()).toBe(108);
+    expect(r.total.feesAndTaxes.toNumber()).toBe(-25);
+    expect(r.total.income.toNumber()).toBe(83);
   });
 });

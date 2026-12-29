@@ -64,6 +64,8 @@ export interface Components {
   /** Buys − sells and transfers (asset lines); every non-income balance change (cash lines). */
   netFlows: Decimal;
   income: Decimal;
+  grossIncome: Decimal;
+  feesAndTaxes: Decimal;
   priceEffect: Decimal;
   fxEffect: Decimal;
   gain: Decimal;

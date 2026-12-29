@@ -18,6 +18,7 @@ interface Ev {
   amount?: Decimal;
   ccy: string;
   external?: boolean;
+  incomeCategory?: 'gross' | 'feeTax';
 }
 
 interface Line {
@@ -345,7 +346,7 @@ export function attribute(input: AttributionInput): AttributionResult {
           const asset = getAsset()!;
           const f = splitFactor(asset.id, a.date);
           const net = amount.gt(0) ? amount : p.gt(0) ? q.times(p).minus(costs) : undefined;
-          add(asset, { dq: q.times(f), kind: 'income', amount: net });
+          add(asset, { dq: q.times(f), kind: 'income', amount: net, incomeCategory: 'gross' });
           if (ccy === asset.currency) {
             if (p.gt(0)) asset.tradePrices.push({ date: a.date, value: p.div(f).toString() });
             else if (net?.gt(0)) asset.tradePrices.push({ date: a.date, value: net.div(q.times(f)).toString() });
@@ -363,14 +364,16 @@ export function attribute(input: AttributionInput): AttributionResult {
           a.type === 'FEE' ||
           a.type === 'TAX' ||
           (a.type === 'INTEREST' && (a.accountType === 'CREDIT_CARD' || subtype === 'LIABILITY_INTEREST_ACCRUAL'));
+        const isFeeTax = isCost || (a.type === 'CREDIT' && (subtype === 'FEE_REFUND' || subtype === 'TAX_REFUND'));
+        const incomeCategory = isFeeTax ? 'feeTax' : 'gross';
         const net = isCost ? (amount.isZero() ? costs : amount).neg() : finalCash(q.times(p).minus(costs));
         if (a.assetId) {
           const asset = getAsset()!;
           // Paid out of the holding into cash: income for the holding, an internal flow for cash.
-          add(asset, { dq: ZERO, kind: 'income', amount: net });
+          add(asset, { dq: ZERO, kind: 'income', amount: net, incomeCategory });
           add(cash(), { dq: net, kind: 'flow', amount: net });
         } else {
-          add(cash(), { dq: net, kind: 'income', amount: net });
+          add(cash(), { dq: net, kind: 'income', amount: net, incomeCategory });
         }
         return;
       }
@@ -390,7 +393,7 @@ export function attribute(input: AttributionInput): AttributionResult {
           add(asset, { dq: q.times(splitFactor(asset.id, a.date)).times(sign), kind: 'flow', external: true });
           const fee = num(a.fee).abs();
           if (fee.gt(0)) {
-            add(asset, { dq: ZERO, kind: 'income', amount: fee.neg() });
+            add(asset, { dq: ZERO, kind: 'income', amount: fee.neg(), incomeCategory: 'feeTax' });
             add(cash(), { dq: fee.neg(), kind: 'flow', amount: fee.neg() });
           }
           return;
@@ -414,10 +417,10 @@ export function attribute(input: AttributionInput): AttributionResult {
           const net = (amount.isZero() ? costs : amount).neg();
           if (a.assetId) {
             const asset = getAsset()!;
-            add(asset, { dq: ZERO, kind: 'income', amount: net });
+            add(asset, { dq: ZERO, kind: 'income', amount: net, incomeCategory: 'feeTax' });
             add(cash(), { dq: net, kind: 'flow', amount: net });
           } else {
-            add(cash(), { dq: net, kind: 'income', amount: net });
+            add(cash(), { dq: net, kind: 'income', amount: net, incomeCategory: 'feeTax' });
           }
           return;
         }
@@ -498,6 +501,8 @@ export function attribute(input: AttributionInput): AttributionResult {
       fxEffect = ZERO,
       netFlows = ZERO,
       income = ZERO,
+      grossIncome = ZERO,
+      feesAndTaxes = ZERO,
       paidOut = ZERO;
     for (let i = 1; i < n; i++) {
       if (!q.isZero()) {
@@ -511,6 +516,8 @@ export function attribute(input: AttributionInput): AttributionResult {
         if (ev.kind === 'flow') netFlows = netFlows.plus(v);
         else {
           income = income.plus(v);
+          if (ev.incomeCategory === 'feeTax') feesAndTaxes = feesAndTaxes.plus(v);
+          else grossIncome = grossIncome.plus(v);
           if (ev.dq.isZero()) paidOut = paidOut.plus(v);
         }
         if (ev.external) externalFlows = externalFlows.plus(v);
@@ -528,7 +535,7 @@ export function attribute(input: AttributionInput): AttributionResult {
     const endValue = q.times(P[n - 1]).times(X[n - 1]);
     const gain = priceEffect.plus(fxEffect).plus(income);
     const residual = gain.minus(endValue.minus(startValue).minus(netFlows).plus(paidOut));
-    if ([startValue, endValue, netFlows, income, gain].every((d) => d.isZero())) continue;
+    if ([startValue, endValue, netFlows, income, grossIncome, feesAndTaxes, gain].every((d) => d.isZero())) continue;
     raw.push({
       key,
       kind: l.kind,
@@ -539,6 +546,8 @@ export function attribute(input: AttributionInput): AttributionResult {
       endValue,
       netFlows,
       income,
+      grossIncome,
+      feesAndTaxes,
       priceEffect,
       fxEffect,
       gain,
@@ -560,13 +569,19 @@ export function attribute(input: AttributionInput): AttributionResult {
   });
 
   const lineResults: LineResult[] = raw.map(({ paidOut: _, ...l }) => withPp(l));
-  const totalOf = (k: keyof Pick<Components, 'startValue' | 'endValue' | 'netFlows' | 'income' | 'priceEffect' | 'fxEffect' | 'gain'>) =>
-    sum(lineResults.map((l) => l[k]));
+  const totalOf = (
+    k: keyof Pick<
+      Components,
+      'startValue' | 'endValue' | 'netFlows' | 'income' | 'grossIncome' | 'feesAndTaxes' | 'priceEffect' | 'fxEffect' | 'gain'
+    >,
+  ) => sum(lineResults.map((l) => l[k]));
   const t = {
     startValue: totalOf('startValue'),
     endValue: totalOf('endValue'),
     netFlows: totalOf('netFlows'),
     income: totalOf('income'),
+    grossIncome: totalOf('grossIncome'),
+    feesAndTaxes: totalOf('feesAndTaxes'),
     priceEffect: totalOf('priceEffect'),
     fxEffect: totalOf('fxEffect'),
     gain: totalOf('gain'),
