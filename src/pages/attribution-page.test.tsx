@@ -786,10 +786,10 @@ describe('AttributionPage', () => {
     expect(getBodyNames().slice(0, 2)).toEqual(['NEG', 'POS']);
     expect(getBodyNames().slice(2).sort()).toEqual(['NULL_A', 'NULL_B']);
 
-    // Negative-zero dust (-0.001) never renders as "-0.00" or "-0.00%" in table (incl. tfoot), Summary, or chart tooltip; -0.005 still rounds to -0.01.
+    // Negative-zero dust (-0.001) never renders as "-0.00" or "-0.00%" in table (incl. tfoot), Summary, or chart tooltip; -0.005 still rounds to −0.01.
     const tableText = screen.getByRole('table').textContent ?? '';
     expect(tableText).not.toContain('-0.00');
-    expect(tableText).toContain('-0.01%');
+    expect(tableText).toContain('−0.01%');
     expect(screen.getByText(/Currency moves contributed 0\.00% this period\./)).toBeInTheDocument();
     const summaryGain = screen.getByText('Total gain', { selector: 'span' });
     expect(summaryGain.textContent).toMatch(/0\.00/);
@@ -826,7 +826,7 @@ describe('AttributionPage', () => {
       renderPage(seedStandardPortfolio);
 
       // The plain-language headline stays.
-      expect(await screen.findByText('Currency moves contributed -2.46% this period.')).toBeInTheDocument();
+      expect(await screen.findByText('Currency moves contributed −2.46% this period.')).toBeInTheDocument();
 
       const items = within(screen.getByRole('list', { name: 'Return breakdown' })).getAllByRole('listitem');
       expect(items).toHaveLength(3);
@@ -836,7 +836,7 @@ describe('AttributionPage', () => {
       expect(within(price).getByText(sgdText(1280))).toHaveClass('text-success');
       expect(within(price).getByText('+10.50%')).toHaveClass('text-success');
       expect(within(fx).getByText(sgdText(-300))).toHaveClass('text-destructive');
-      expect(within(fx).getByText('-2.46%')).toHaveClass('text-destructive');
+      expect(within(fx).getByText('−2.46%')).toHaveClass('text-destructive');
       for (const el of [within(income).getByText(sgdText(0)), within(income).getByText('0.00%')]) {
         expect(el).not.toHaveClass('text-success');
         expect(el).not.toHaveClass('text-destructive');

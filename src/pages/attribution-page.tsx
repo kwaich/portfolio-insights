@@ -51,9 +51,12 @@ import Decimal from 'decimal.js';
 import { AlertTriangle, ArrowDown, ArrowUp } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { attribute } from '../lib/attribution/attribute';
-import type { Components, LineResult, PricePoint } from '../lib/attribution/types';
+import type { Components, LineResult } from '../lib/attribution/types';
+import { clampZero, displayNum, fmtPct, fxMoveLabel, niceAxis, ppToneClass, signClass, toneClass } from '../lib/format';
 import { calendarDay, createFxRateFetcher, loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
 import { isPeriod, periodRange, type Period } from '../lib/period';
+
+export { fxMoveLabel, niceAxis };
 
 const PREFS_KEY = 'ui.prefs';
 const ALL = 'all';
@@ -116,84 +119,10 @@ const chartConfig = {
   income: { label: 'Income', color: 'var(--chart-3)' },
 } satisfies ChartConfig;
 
-const pct = new Intl.NumberFormat(undefined, {
-  style: 'percent',
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-  signDisplay: 'exceptZero',
-});
-const clampZero = (n: number) => (Math.abs(n) < 0.005 ? 0 : n);
-/** `n` is in percent (pp); `empty` when it can't be computed. */
-const fmtPct = (n: number | null | undefined, empty = 'n/a') => (n == null ? empty : pct.format(clampZero(n) / 100));
-const displayNum = (d: Decimal) => (d.toDecimalPlaces(2).isZero() ? 0 : d.toNumber());
-// Colour by the value as shown (2 dp), so a figure that rounds to zero stays uncoloured.
-const signClass = (d: Decimal) => {
-  const r = d.toDecimalPlaces(2);
-  return r.gt(0) ? 'text-success' : r.lt(0) ? 'text-destructive' : '';
-};
-
-/** Muted when the value rounds to zero as displayed; otherwise coloured by sign (when `colored`). */
-const toneClass = (d: Decimal, colored: boolean) => (displayNum(d) === 0 ? 'text-muted-foreground' : colored ? signClass(d) : '');
-/** Same for a percentage-point figure; `null` (can't be computed) is muted too. */
-const ppToneClass = (pp: Decimal | null | undefined) => (pp ? toneClass(pp, true) : 'text-muted-foreground');
-
-/**
- * The rate in force on `day`, resolved like the engine's `fillDaily`: the latest observation on or before
- * the day, else the first one (back-fill), so the tooltip matches the figures beside it on weekends and gaps.
- */
-const rateOn = (points: PricePoint[] | undefined, day: string): Decimal | null => {
-  if (!points?.length) return null;
-  const sorted = [...points].sort((x, y) => x.date.localeCompare(y.date));
-  const p = sorted.filter((x) => x.date <= day).at(-1) ?? sorted[0];
-  const d = new Decimal(p.value);
-  return d.isFinite() && d.gt(0) ? d : null;
-};
-
-/**
- * The period's exchange-rate move for `currency` (units of `base` per 1 unit), read from the already-loaded
- * series, e.g. `JPY / USD: 0.00675 → 0.00612 (−9.33%)`. `null` when either end's rate is missing.
- */
-export function fxMoveLabel(
-  fxToBase: Record<string, PricePoint[]>,
-  currency: string,
-  base: string,
-  start: string,
-  end: string,
-): string | null {
-  const from = rateOn(fxToBase[currency], start);
-  const to = rateOn(fxToBase[currency], end);
-  if (!from || !to) return null;
-  const rate = (d: Decimal) => d.toSignificantDigits(4).toFixed();
-  const change = fmtPct(to.div(from).minus(1).times(100).toNumber()).replace('-', '−');
-  return `${currency} / ${base}: ${rate(from)} → ${rate(to)} (${change})`;
-}
-
 const LEGEND_ORDER = ['price', 'fx', 'income'];
 // Module-level so the Legend gets a stable prop (recharts re-dispatches its settings when it changes).
 const legendSorter = (item: { dataKey?: unknown }) => LEGEND_ORDER.indexOf(String(item.dataKey));
 const CHART_ROW_HEIGHT = 26;
-const NICE_STEPS = [1, 2, 2.5, 5, 10];
-
-/** A tight X axis: 0 and the stacked extremes rounded out to the next tick, ~5 ticks, no spare range. */
-export function niceAxis(min: number, max: number) {
-  const lo = Math.min(0, min);
-  const hi = Math.max(0, max) === lo ? lo + 1 : Math.max(0, max);
-  const raw = (hi - lo) / 5;
-  const pow = 10 ** Math.floor(Math.log10(raw));
-  const step = (NICE_STEPS.find((m) => m * pow >= raw * (1 - 1e-9)) ?? 10) * pow;
-  const first = Math.floor(lo / step + 1e-9);
-  const last = Math.ceil(hi / step - 1e-9);
-  const tidy = (n: number) => Number(n.toFixed(10));
-  const ticks = Array.from({ length: last - first + 1 }, (_, i) => tidy((first + i) * step));
-  let decimals = 4;
-  for (let d = 1; d <= 4; d++) {
-    if (Math.abs(step * 10 ** d - Math.round(step * 10 ** d)) < 1e-9) {
-      decimals = d;
-      break;
-    }
-  }
-  return { domain: [ticks[0], ticks[ticks.length - 1]] as [number, number], ticks, decimals };
-}
 
 function useCalendarToday(timeZone?: string): Date {
   const [now, setNow] = useState(() => new Date());
