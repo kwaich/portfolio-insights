@@ -21,7 +21,13 @@ export default defineConfig(
     },
   },
   {
-    files: ['*.config.{js,mjs,ts}', 'scripts/**/*.{js,mjs}'],
+    files: ['.agents/skills/update-screenshot/preview/**/*.{ts,tsx}'],
+    languageOptions: {
+      globals: { ...globals.browser, ...globals.es2022 },
+    },
+  },
+  {
+    files: ['*.config.{js,mjs,ts}', 'scripts/**/*.{js,mjs}', '.agents/skills/update-screenshot/preview/vite.config.ts'],
     languageOptions: {
       globals: globals.node,
     },

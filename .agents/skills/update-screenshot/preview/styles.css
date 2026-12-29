@@ -860,8 +860,8 @@ td.text-right {
   color: var(--muted-foreground);
   margin: 0.25rem 0 0;
 }
-/* Ensure clean card spacing */
-.bg-card {
+/* Ensure clean card spacing without adding borders/shadows to sticky bg-card table cells */
+.bg-card.text-card-foreground {
   background-color: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
