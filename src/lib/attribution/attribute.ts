@@ -458,8 +458,10 @@ export function attribute(input: AttributionInput): AttributionResult {
       income = ZERO,
       paidOut = ZERO;
     for (let i = 1; i < n; i++) {
-      priceEffect = priceEffect.plus(q.times(P[i].minus(P[i - 1])).times(X[i]));
-      fxEffect = fxEffect.plus(q.times(P[i - 1]).times(X[i].minus(X[i - 1])));
+      if (!q.isZero()) {
+        priceEffect = priceEffect.plus(q.times(P[i].minus(P[i - 1])).times(X[i]));
+        fxEffect = fxEffect.plus(q.times(P[i - 1]).times(X[i].minus(X[i - 1])));
+      }
       for (const ev of byDay.get(i) ?? []) {
         const atClose = ev.dq.times(P[i]).times(X[i]);
         const v = ev.amount ? ev.amount.times(fx(ev.ccy).values[i]) : atClose;
@@ -472,7 +474,7 @@ export function attribute(input: AttributionInput): AttributionResult {
         if (ev.external) externalFlows = externalFlows.plus(v);
         q = q.plus(ev.dq);
       }
-      capital[i] = capital[i].plus(q.times(P[i]).times(X[i]));
+      if (!q.isZero()) capital[i] = capital[i].plus(q.times(P[i]).times(X[i]));
       held[i] = !q.isZero();
     }
     // A stale price only matters on days the holding is actually held.
@@ -555,19 +557,25 @@ const relativeDistance = (v: Decimal, target: Decimal) => v.minus(target).abs().
  * `ratio` times it; otherwise the earlier closes are divided by the ratio.
  */
 function splitAdjusted(points: PricePoint[], splits: { date: string; ratio: Decimal }[]): PricePoint[] {
+  if (splits.length === 0) return points;
+  const sorted = [...points].sort((x, y) => x.date.localeCompare(y.date));
   const unadjusted = splits.filter(({ date, ratio }) => {
     if (ratio.eq(1)) return false;
-    const before = points
-      .filter((p) => p.date < date)
-      .sort((x, y) => x.date.localeCompare(y.date))
-      .at(-1);
-    const after = points.filter((p) => p.date >= date).sort((x, y) => x.date.localeCompare(y.date))[0];
+    let before: PricePoint | undefined;
+    let after: PricePoint | undefined;
+    for (const p of sorted) {
+      if (p.date < date) before = p;
+      else {
+        after = p;
+        break;
+      }
+    }
     if (!before || !after || new Decimal(before.value).lte(0) || new Decimal(after.value).lte(0)) return false;
     const observed = new Decimal(before.value).div(after.value);
     return relativeDistance(observed, new Decimal(1)).gte(relativeDistance(observed, ratio));
   });
   if (unadjusted.length === 0) return points;
-  return points.map((p) => {
+  return sorted.map((p) => {
     const factor = unadjusted.filter((sp) => p.date < sp.date).reduce((f, sp) => f.times(sp.ratio), new Decimal(1));
     return factor.eq(1) ? p : { ...p, value: new Decimal(p.value).div(factor).toString() };
   });

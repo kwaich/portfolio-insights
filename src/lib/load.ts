@@ -143,6 +143,7 @@ export async function loadAttributionInput(
         fee: a.fee,
         tax: a.tax,
         currency: a.currency,
+        accountId: a.accountId,
         accountCurrency: a.accountCurrency,
         accountType: accountById.get(a.accountId)?.accountType,
         isExternal,

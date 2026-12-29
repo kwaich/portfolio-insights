@@ -241,6 +241,26 @@ describe('edge cases', () => {
     expect(a.gain.toNumber()).toBe(80);
     expect(r.total.externalFlows.toNumber()).toBe(1350);
   });
+
+  it('produces exact results when an asset is unheld for the first 200 days', () => {
+    const start = '2025-01-01';
+    const buyDay = addDays(start, 200);
+    const end = addDays(start, 210);
+    const r = run({
+      start,
+      end,
+      activities: [
+        act({ date: start, type: 'DEPOSIT', amount: '10000' }),
+        act({ date: buyDay, type: 'BUY', assetId: 'LATE', quantity: '10', unitPrice: '100' }),
+      ],
+      quotes: { LATE: quotes('SGD', [start, 50], [buyDay, 100], [end, 110]) },
+    });
+    const late = line(r, 'asset:LATE');
+    expect(late.startValue.toNumber()).toBe(0);
+    expect(late.priceEffect.toNumber()).toBe(100);
+    expect(late.endValue.toNumber()).toBe(1100);
+    expect(r.averageCapital.toNumber()).toBe(10000);
+  });
 });
 
 describe('splits (match Wealthfolio)', () => {
@@ -293,6 +313,25 @@ describe('splits (match Wealthfolio)', () => {
       [act({ date: D1, type: 'SPLIT', assetId: 'X', amount: '2' })],
     );
     expect(line(r, 'asset:X').endValue.toNumber()).toBe(1100);
+  });
+
+  it('handles multiple unadjusted splits with unsorted quote points', () => {
+    const r = run({
+      start: '2026-01-01',
+      end: '2026-01-10',
+      activities: [
+        act({ date: '2026-01-01', type: 'BUY', assetId: 'S', quantity: '1', unitPrice: '400' }),
+        act({ date: '2026-01-03', type: 'SPLIT', assetId: 'S', amount: '2' }),
+        act({ date: '2026-01-06', type: 'SPLIT', assetId: 'S', amount: '2' }),
+      ],
+      quotes: {
+        S: quotes('SGD', ['2026-01-10', 105], ['2026-01-01', 400], ['2026-01-06', 100], ['2026-01-03', 200]),
+      },
+    });
+    const s = line(r, 'asset:S');
+    expect(s.startValue.toNumber()).toBe(400);
+    expect(s.endValue.toNumber()).toBe(420);
+    expect(s.priceEffect.toNumber()).toBe(20);
   });
 });
 

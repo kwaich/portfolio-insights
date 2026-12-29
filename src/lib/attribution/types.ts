@@ -17,6 +17,8 @@ export interface EngineActivity {
   tax?: string | null;
   /** Currency of amount and unitPrice. */
   currency: string;
+  /** Source account id, used for Account and Account group rollups. */
+  accountId?: string;
   /** With fxRate, a BUY/SELL in a foreign currency settles in this currency at amount × fxRate. */
   accountCurrency?: string;
   /** Account kind (e.g. CREDIT_CARD so liability interest is booked as a charge). */

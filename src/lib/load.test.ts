@@ -433,6 +433,14 @@ describe('loadAttributionInput', () => {
     expect(bad.input.activities[0].date).toBe('2026-01-05');
     expect(api.logger.warn).toHaveBeenCalledWith('Invalid timezone "Not/A_Zone"; falling back to local timezone');
   });
+
+  it('propagates accountId onto mapped EngineActivity entries', async () => {
+    const { api, hostApi } = makeHostApi();
+    api.activities.getAll.mockResolvedValue([makeActivity({ accountId: 'acct-42', assetId: 'AAPL', date: new Date(2026, 0, 5) })]);
+    const base = await loadBase(hostApi);
+    const loaded = await loadAttributionInput(hostApi, base, { start: '2026-01-01', end: '2026-01-10' }, async () => []);
+    expect(loaded.input.activities[0].accountId).toBe('acct-42');
+  });
 });
 
 describe('loadTwr', () => {
