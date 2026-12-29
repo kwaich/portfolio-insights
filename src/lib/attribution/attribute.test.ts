@@ -1483,3 +1483,68 @@ describe('extended Wealthfolio activity types', () => {
     expect(r.total.income.toNumber()).toBe(83);
   });
 });
+
+describe('daily series and per-line metrics', () => {
+  it('emits cumulative daily series matching totals and per-line weight, standalone return, prices, and closed flag', () => {
+    const r = run({
+      end: D2,
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '10000' }),
+        act({ date: D0, type: 'BUY', assetId: 'A', quantity: '60', unitPrice: '100' }),
+        act({ date: D0, type: 'BUY', assetId: 'B', quantity: '100', unitPrice: '40' }),
+        act({ date: D1, type: 'SELL', assetId: 'B', quantity: '100', unitPrice: '36' }),
+      ],
+      quotes: {
+        A: quotes('SGD', [D0, 100], [D1, 105], [D2, 110]),
+        B: quotes('SGD', [D0, 40], [D1, 36], [D2, 30]),
+      },
+    });
+    expect(r.daily).toHaveLength(3);
+    expect(r.daily[0].gain.toNumber()).toBe(0);
+    expect(r.daily[2].priceEffect.toNumber()).toBe(r.total.priceEffect.toNumber());
+    expect(r.daily[2].fxEffect.toNumber()).toBe(r.total.fxEffect.toNumber());
+    expect(r.daily[2].income.toNumber()).toBe(r.total.income.toNumber());
+    expect(r.daily[2].gain.toNumber()).toBe(r.total.gain.toNumber());
+    expect(r.daily[2].value.toNumber()).toBe(r.total.endValue.toNumber());
+    expect(r.daily[2].externalFlows.toNumber()).toBe(r.total.externalFlows.toNumber());
+
+    const a = line(r, 'asset:A');
+    const b = line(r, 'asset:B');
+    expect(a.closed).toBe(false);
+    expect(b.closed).toBe(true);
+    expect(a.startPrice?.toNumber()).toBe(100);
+    expect(a.endPrice?.toNumber()).toBe(110);
+    expect(a.standaloneReturnPct?.toNumber()).toBeCloseTo((600 / 6150) * 100, 6);
+    expect(b.standaloneReturnPct?.toNumber()).toBeCloseTo(-20, 6);
+    const weightSum = r.lines.reduce((acc, l) => acc + l.averageWeightPct!.toNumber(), 0);
+    expect(weightSum).toBeCloseTo(100, 10);
+
+    const cash = line(r, 'cash:SGD');
+    expect(cash.startPrice).toBeNull();
+    expect(cash.endPrice).toBeNull();
+    expect(cash.closed).toBe(false);
+  });
+
+  it('sets standaloneReturnPct to null for short or zero-average-capital lines and sums weights to 100 across late-entry assets', () => {
+    const start = '2025-01-01';
+    const buyDay = addDays(start, 200);
+    const end = addDays(start, 210);
+    const r = run({
+      start,
+      end,
+      activities: [
+        act({ date: start, type: 'DEPOSIT', amount: '10000' }),
+        act({ date: start, type: 'SELL', subtype: 'SELL_TO_OPEN', assetId: 'SHORT', quantity: '10', unitPrice: '50' }),
+        act({ date: buyDay, type: 'BUY', assetId: 'LATE', quantity: '10', unitPrice: '100' }),
+      ],
+      quotes: {
+        SHORT: quotes('SGD', [start, 50], [end, 45]),
+        LATE: quotes('SGD', [start, 50], [buyDay, 100], [end, 110]),
+      },
+    });
+    expect(line(r, 'asset:SHORT').standaloneReturnPct).toBeNull();
+    const weightSum = r.lines.reduce((acc, l) => acc + l.averageWeightPct!.toNumber(), 0);
+    expect(weightSum).toBeCloseTo(100, 10);
+    expect(r.daily).toHaveLength(211);
+  });
+});

@@ -79,6 +79,19 @@ export interface Components {
   reconciled: boolean;
 }
 
+export interface DailyPoint {
+  date: string;
+  priceEffect: Decimal;
+  fxEffect: Decimal;
+  income: Decimal;
+  gain: Decimal;
+  value: Decimal;
+}
+
+export interface PortfolioDailyPoint extends DailyPoint {
+  externalFlows: Decimal;
+}
+
 export interface LineResult extends Components {
   key: string;
   kind: 'asset' | 'cash';
@@ -86,6 +99,20 @@ export interface LineResult extends Components {
   id: string;
   currency: string;
   gaps: Gap[];
+  /** Mean start-of-day value of the line over days start+1..end. */
+  averageCapital: Decimal;
+  /** Share of portfolio average capital, in percent; null when portfolio average capital is zero or negative. */
+  averageWeightPct: Decimal | null;
+  /** Gain as a percentage of the line's own average capital; null when line average capital is zero or negative. */
+  standaloneReturnPct: Decimal | null;
+  /** Local-currency price on `start`; null for cash or unpriced assets. */
+  startPrice: Decimal | null;
+  /** Local-currency price on `end`; null for cash or unpriced assets. */
+  endPrice: Decimal | null;
+  /** True for asset lines with zero ending quantity. */
+  closed: boolean;
+  /** Cumulative daily attribution series covering `start..end`. */
+  daily: DailyPoint[];
 }
 
 export interface AttributionResult {
@@ -97,6 +124,8 @@ export interface AttributionResult {
   total: Components & { externalFlows: Decimal };
   /** Mean start-of-day portfolio value over the period. */
   averageCapital: Decimal;
+  /** Cumulative daily portfolio attribution series covering `start..end`. */
+  daily: PortfolioDailyPoint[];
   fxGaps: Record<string, Gap[]>;
   warnings: string[];
 }

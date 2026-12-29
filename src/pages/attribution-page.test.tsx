@@ -46,6 +46,13 @@ function fakeLine(over: Partial<LineResult> & { id: string }): LineResult {
     incomePp: ZERO,
     residual: ZERO,
     reconciled: true,
+    averageCapital: D(100),
+    averageWeightPct: D(10),
+    standaloneReturnPct: ZERO,
+    startPrice: D(100),
+    endPrice: D(100),
+    closed: false,
+    daily: [],
     ...over,
   };
 }
@@ -76,6 +83,7 @@ function fakeResult(lines: LineResult[], total: Partial<Components> = {}): Attri
       ...total,
     },
     averageCapital: D(1000),
+    daily: [],
     fxGaps: {},
     warnings: [],
   };
@@ -462,6 +470,13 @@ describe('AttributionPage', () => {
           incomePp: zero,
           residual: new Decimal(-5),
           reconciled: false,
+          averageCapital: new Decimal(100),
+          averageWeightPct: new Decimal(100),
+          standaloneReturnPct: new Decimal(5),
+          startPrice: new Decimal(100),
+          endPrice: new Decimal(110),
+          closed: false,
+          daily: [],
         },
       ],
       total: {
@@ -483,6 +498,7 @@ describe('AttributionPage', () => {
         reconciled: false,
       },
       averageCapital: new Decimal(100),
+      daily: [],
       fxGaps: { USD: [{ from: '2026-01-01', to: '2026-01-10', days: 9 }] },
       warnings: ['custom engine warning'],
     });
@@ -710,6 +726,13 @@ describe('AttributionPage', () => {
       incomePp: contributionPp === null ? null : zero,
       residual: zero,
       reconciled: true,
+      averageCapital: new Decimal(100),
+      averageWeightPct: new Decimal(25),
+      standaloneReturnPct: zero,
+      startPrice: new Decimal(100),
+      endPrice: new Decimal(100),
+      closed: false,
+      daily: [],
     });
 
     vi.mocked(attributeModule.attribute).mockReturnValueOnce({
@@ -741,6 +764,7 @@ describe('AttributionPage', () => {
         reconciled: true,
       },
       averageCapital: new Decimal(200),
+      daily: [],
       fxGaps: {},
       warnings: [],
     });

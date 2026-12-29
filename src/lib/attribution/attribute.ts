@@ -1,6 +1,16 @@
 import Decimal from 'decimal.js';
 import { daysBetween, diffDays, fillDaily } from './series';
-import type { AttributionInput, AttributionResult, Components, EngineActivity, Gap, LineResult, PricePoint } from './types';
+import type {
+  AttributionInput,
+  AttributionResult,
+  Components,
+  DailyPoint,
+  EngineActivity,
+  Gap,
+  LineResult,
+  PortfolioDailyPoint,
+  PricePoint,
+} from './types';
 
 /** Max |residual| in base currency for a reconciliation to pass. */
 const TOLERANCE = new Decimal('0.01');
@@ -466,8 +476,12 @@ export function attribute(input: AttributionInput): AttributionResult {
 
   // ponytail: Decimal maths per line per calendar day; fine for a few years × tens of holdings.
   const capital = Array<Decimal>(n).fill(ZERO); // end-of-day portfolio value
+  const dailyPrice = Array<Decimal>(n).fill(ZERO);
+  const dailyFx = Array<Decimal>(n).fill(ZERO);
+  const dailyIncome = Array<Decimal>(n).fill(ZERO);
+  const dailyExternalFlows = Array<Decimal>(n).fill(ZERO); // per-day external flows so skipped lines never drop them
   let externalFlows = ZERO;
-  const raw: (Omit<LineResult, 'contributionPp' | 'pricePp' | 'fxPp' | 'incomePp'> & { paidOut: Decimal })[] = [];
+  const raw: (Omit<LineResult, 'contributionPp' | 'pricePp' | 'fxPp' | 'incomePp' | 'averageWeightPct'> & { paidOut: Decimal })[] = [];
 
   for (const [key, l] of lines) {
     let q = ZERO;
@@ -484,6 +498,8 @@ export function attribute(input: AttributionInput): AttributionResult {
     const X = fx(l.currency).values;
     let P = ones;
     let gaps: Gap[] = [];
+    let startPrice: Decimal | null = null;
+    let endPrice: Decimal | null = null;
     if (l.kind === 'asset') {
       const quoted = fillDaily(splitAdjusted(input.quotes[l.id]?.points ?? [], splits.get(l.id) ?? []), days);
       const filled = quoted ?? fillDaily(l.tradePrices, days);
@@ -491,12 +507,17 @@ export function attribute(input: AttributionInput): AttributionResult {
       if (!filled) warnings.push(`No prices for ${l.id}; valued at 0`);
       P = filled?.values ?? Array<Decimal>(n).fill(ZERO);
       gaps = filled?.gaps ?? [];
+      startPrice = filled ? P[0] : null;
+      endPrice = filled ? P[n - 1] : null;
     }
 
     const held = Array<boolean>(n).fill(false); // end-of-day quantity ≠ 0
     held[0] = !q.isZero();
     const startValue = q.times(P[0]).times(X[0]);
     capital[0] = capital[0].plus(startValue);
+    let prevVal = startValue;
+    let lineCapitalSum = ZERO;
+    const lineDaily: DailyPoint[] = [{ date: days[0], priceEffect: ZERO, fxEffect: ZERO, income: ZERO, gain: ZERO, value: startValue }];
     let priceEffect = ZERO,
       fxEffect = ZERO,
       netFlows = ZERO,
@@ -505,6 +526,7 @@ export function attribute(input: AttributionInput): AttributionResult {
       feesAndTaxes = ZERO,
       paidOut = ZERO;
     for (let i = 1; i < n; i++) {
+      lineCapitalSum = lineCapitalSum.plus(prevVal);
       if (!q.isZero()) {
         priceEffect = priceEffect.plus(q.times(P[i].minus(P[i - 1])).times(X[i]));
         fxEffect = fxEffect.plus(q.times(P[i - 1]).times(X[i].minus(X[i - 1])));
@@ -520,11 +542,24 @@ export function attribute(input: AttributionInput): AttributionResult {
           else grossIncome = grossIncome.plus(v);
           if (ev.dq.isZero()) paidOut = paidOut.plus(v);
         }
-        if (ev.external) externalFlows = externalFlows.plus(v);
+        if (ev.external) {
+          externalFlows = externalFlows.plus(v);
+          dailyExternalFlows[i] = dailyExternalFlows[i].plus(v);
+        }
         q = q.plus(ev.dq);
       }
-      if (!q.isZero()) capital[i] = capital[i].plus(q.times(P[i]).times(X[i]));
+      const val = q.isZero() ? ZERO : q.times(P[i]).times(X[i]);
+      capital[i] = capital[i].plus(val);
       held[i] = !q.isZero();
+      prevVal = val;
+      lineDaily.push({
+        date: days[i],
+        priceEffect,
+        fxEffect,
+        income,
+        gain: priceEffect.plus(fxEffect).plus(income),
+        value: val,
+      });
     }
     // A stale price only matters on days the holding is actually held.
     gaps = gaps.filter((g) => {
@@ -536,6 +571,12 @@ export function attribute(input: AttributionInput): AttributionResult {
     const gain = priceEffect.plus(fxEffect).plus(income);
     const residual = gain.minus(endValue.minus(startValue).minus(netFlows).plus(paidOut));
     if ([startValue, endValue, netFlows, income, grossIncome, feesAndTaxes, gain].every((d) => d.isZero())) continue;
+    for (let i = 1; i < n; i++) {
+      dailyPrice[i] = dailyPrice[i].plus(lineDaily[i].priceEffect);
+      dailyFx[i] = dailyFx[i].plus(lineDaily[i].fxEffect);
+      dailyIncome[i] = dailyIncome[i].plus(lineDaily[i].income);
+    }
+    const lineAvgCap = n > 1 ? lineCapitalSum.div(n - 1) : ZERO;
     raw.push({
       key,
       kind: l.kind,
@@ -554,6 +595,12 @@ export function attribute(input: AttributionInput): AttributionResult {
       paidOut,
       residual,
       reconciled: residual.abs().lte(TOLERANCE),
+      averageCapital: lineAvgCap,
+      standaloneReturnPct: lineAvgCap.lte(0) ? null : gain.div(lineAvgCap).times(100),
+      startPrice,
+      endPrice,
+      closed: l.kind === 'asset' && q.isZero(),
+      daily: lineDaily,
     });
   }
 
@@ -568,7 +615,10 @@ export function attribute(input: AttributionInput): AttributionResult {
     incomePp: pp(c.income),
   });
 
-  const lineResults: LineResult[] = raw.map(({ paidOut: _, ...l }) => withPp(l));
+  const lineResults: LineResult[] = raw.map(({ paidOut: _, ...l }) => ({
+    ...withPp(l),
+    averageWeightPct: averageCapital.lte(0) ? null : l.averageCapital.div(averageCapital).times(100),
+  }));
   const totalOf = (
     k: keyof Pick<
       Components,
@@ -590,6 +640,20 @@ export function attribute(input: AttributionInput): AttributionResult {
   // leaving only external flows.
   const totalResidual = t.gain.minus(t.endValue.minus(t.startValue).minus(externalFlows));
 
+  let cumExt = ZERO;
+  const daily: PortfolioDailyPoint[] = days.map((date, i) => {
+    cumExt = cumExt.plus(dailyExternalFlows[i]);
+    return {
+      date,
+      priceEffect: dailyPrice[i],
+      fxEffect: dailyFx[i],
+      income: dailyIncome[i],
+      gain: dailyPrice[i].plus(dailyFx[i]).plus(dailyIncome[i]),
+      value: capital[i],
+      externalFlows: cumExt,
+    };
+  });
+
   const keptCurrencies = new Set(lineResults.map((l) => l.currency));
   const fxGaps: Record<string, Gap[]> = {};
   for (const [ccy, { gaps }] of fxCache) if (gaps.length && keptCurrencies.has(ccy)) fxGaps[ccy] = gaps;
@@ -601,6 +665,7 @@ export function attribute(input: AttributionInput): AttributionResult {
     lines: lineResults,
     total: { ...withPp(t), externalFlows, residual: totalResidual, reconciled: totalResidual.abs().lte(TOLERANCE) },
     averageCapital,
+    daily,
     fxGaps,
     warnings,
   };
