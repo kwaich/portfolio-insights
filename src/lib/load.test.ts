@@ -852,6 +852,108 @@ describe('createFxRateFetcher', () => {
     expect(loaded.warnings).toContain('FX USD/SGD: no rate');
     expect(loaded.input.fxToBase.USD).toEqual([{ date: '2026-01-06', value: 1.35 }]);
   });
+
+  it('skips cache writes and keeps isInvalidated when invalidated mid-flight, including when a post-invalidation fetch finishes first', async () => {
+    const { api, hostApi, queryClient } = makeHostApi();
+    const key = ['portfolio-insights', 'attribution', 'fx', 'SGD', 'USD'];
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+
+    // Seed cache with d1.
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.35, error: null },
+    ]);
+    await fetcher('USD', 'SGD', ['2026-01-05']);
+
+    // Case A: d2 fetch starts, invalidation fires mid-flight, d2 resolves stale.
+    let resolveStaleA!: (rows: ExchangeRateDateResult[]) => void;
+    api.exchangeRates.getRatesForDates.mockReturnValueOnce(new Promise((r) => (resolveStaleA = r)));
+    const inFlightA = fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+    await queryClient.invalidateQueries({ queryKey: ['portfolio-insights', 'attribution'] });
+    resolveStaleA([{ fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: 1.31, error: null }]);
+    const resA = await inFlightA;
+    // Caller still receives its result, but cache stays invalidated without pre-invalidation d2.
+    expect(resA).toEqual([
+      { date: '2026-01-05', rate: 1.35, error: null },
+      { date: '2026-01-06', rate: 1.31, error: null },
+    ]);
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryData(key)).toEqual({ '2026-01-05': { rate: 1.35, error: null } });
+
+    // Case B: stale fetch starts before invalidation, post-invalidation fetch finishes first and clears isInvalidated.
+    let resolveStaleB!: (rows: ExchangeRateDateResult[]) => void;
+    api.exchangeRates.getRatesForDates.mockReturnValueOnce(new Promise((r) => (resolveStaleB = r)));
+    const staleB = fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+    await queryClient.invalidateQueries({ queryKey: ['portfolio-insights', 'attribution'] });
+
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.4, error: null },
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: 1.41, error: null },
+    ]);
+    await fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+
+    resolveStaleB([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.2, error: null },
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: 1.21, error: null },
+    ]);
+    await staleB;
+
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryData(key)).toEqual({
+      '2026-01-05': { rate: 1.4, error: null },
+      '2026-01-06': { rate: 1.41, error: null },
+    });
+
+    // Case C: non-invalidated concurrent disjoint fetches merge cleanly.
+    api.exchangeRates.getRatesForDates
+      .mockResolvedValueOnce([{ fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-07', rate: 1.42, error: null }])
+      .mockResolvedValueOnce([{ fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-08', rate: 1.43, error: null }]);
+    await Promise.all([fetcher('USD', 'SGD', ['2026-01-07']), fetcher('USD', 'SGD', ['2026-01-08'])]);
+    expect(queryClient.getQueryData(key)).toEqual({
+      '2026-01-05': { rate: 1.4, error: null },
+      '2026-01-06': { rate: 1.41, error: null },
+      '2026-01-07': { rate: 1.42, error: null },
+      '2026-01-08': { rate: 1.43, error: null },
+    });
+
+    // Case D: removeQueries mid-flight does not resurrect the removed entry.
+    let resolveRemoved!: (rows: ExchangeRateDateResult[]) => void;
+    api.exchangeRates.getRatesForDates.mockReturnValueOnce(new Promise((r) => (resolveRemoved = r)));
+    const removedFlight = fetcher('USD', 'SGD', ['2026-01-09']);
+    queryClient.removeQueries({ queryKey: ['portfolio-insights', 'attribution'] });
+    resolveRemoved([{ fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-09', rate: 1.44, error: null }]);
+    await removedFlight;
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+  });
+
+  it('caps total concurrent getRatesForDates IPC calls at 8 across multiple currencies and chunks', async () => {
+    const { api, hostApi, queryClient } = makeHostApi();
+    const currencies = ['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'AUD', 'CAD', 'NZD', 'HKD', 'SEK'];
+    api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+    api.activities.getAll.mockResolvedValue(
+      currencies.map((currency, i) => makeActivity({ accountId: 'a1', assetId: `A${i}`, currency, date: new Date(2025, 0, 2) })),
+    );
+    const base = await loadBase(hostApi);
+
+    let inFlight = 0;
+    let peak = 0;
+    api.exchangeRates.getRatesForDates.mockImplementation(async (pairs) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return pairs.map((p) => ({ ...p, rate: 1.25, error: null }));
+    });
+
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+    const start = '2025-01-01';
+    const end = addDays(start, 599); // 600 days -> 2 chunks per currency -> 20 chunks total
+    const loaded = await loadAttributionInput(hostApi, base, { start, end }, async () => [], fetcher);
+
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(20);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(loaded.input.fxToBase.SEK).toHaveLength(600);
+  });
 });
 
 it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters by accountIds[]', async () => {

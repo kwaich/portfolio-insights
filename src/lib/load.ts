@@ -59,6 +59,32 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return results;
 }
 
+type Limiter = <T>(fn: () => Promise<T>) => Promise<T>;
+
+function createLimiter(limit: number): Limiter {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const drain = () => {
+    while (active < limit && queue.length > 0) {
+      active++;
+      queue.shift()!();
+    }
+  };
+  return (fn) =>
+    new Promise((resolve, reject) => {
+      queue.push(() => {
+        Promise.resolve()
+          .then(fn)
+          .then(resolve, reject)
+          .finally(() => {
+            active--;
+            drain();
+          });
+      });
+      drain();
+    });
+}
+
 const isCashAsset = (id?: string | null) => !id || id.startsWith('$CASH');
 const toIso = (d: Date | string | undefined) => {
   if (!d) return undefined;
@@ -94,19 +120,25 @@ type FxRateCache = Record<string, FxRateEntry>;
 
 const hasOwn = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
 
-async function fetchRateChunks(api: HostAPI, pairs: ExchangeRateDateQuery[]) {
+async function fetchRateChunks(api: HostAPI, pairs: ExchangeRateDateQuery[], limit?: Limiter) {
   const chunkPairs: ExchangeRateDateQuery[][] = [];
   for (let i = 0; i < pairs.length; i += FX_CHUNK) chunkPairs.push(pairs.slice(i, i + FX_CHUNK));
-  const results = await mapLimit(chunkPairs, IPC_CONCURRENCY, (chunk) => api.exchangeRates.getRatesForDates(chunk));
+  const run = (chunk: ExchangeRateDateQuery[]) =>
+    limit ? limit(() => api.exchangeRates.getRatesForDates(chunk)) : api.exchangeRates.getRatesForDates(chunk);
+  const results = await mapLimit(chunkPairs, IPC_CONCURRENCY, run);
   return results.flat();
 }
+
+const sameKey = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && b.every((part, i) => a[i] === part);
 
 /**
  * Cached per-pair FX rate fetcher keyed under `['portfolio-insights', 'attribution', 'fx', to, from]`
  * so expanding the date range requests only missing dates while attribution invalidation forces a refetch.
  * Entries with `rate == null` are never cached so transient errors can retry on the next call.
+ * Shares a single `IPC_CONCURRENCY` limiter across all pairs and chunks issued through this fetcher.
  */
 export function createFxRateFetcher(api: HostAPI, queryClient: QueryClient): FxRateFetcher {
+  const limit = createLimiter(IPC_CONCURRENCY);
   const readFreshCache = (key: readonly string[]): FxRateCache | null => {
     const state = queryClient.getQueryState<FxRateCache>(key);
     return state?.data != null && !state.isInvalidated && Date.now() - state.dataUpdatedAt < FX_STALE_TIME_MS ? state.data : null;
@@ -114,12 +146,31 @@ export function createFxRateFetcher(api: HostAPI, queryClient: QueryClient): FxR
   return async (fromCurrency, toCurrency, dates) => {
     if (dates.length === 0) return [];
     const key = ['portfolio-insights', 'attribution', 'fx', toCurrency, fromCurrency] as const;
+    const initialState = queryClient.getQueryState<FxRateCache>(key);
+    const startedInvalidated = Boolean(initialState?.isInvalidated);
     const cached = readFreshCache(key) ?? {};
     const missing = [...new Set(dates.filter((d) => !hasOwn(cached, d)))];
     const fetched = new Map<string, FxRateEntry>();
     if (missing.length > 0) {
       const pairs = missing.map((date) => ({ fromCurrency, toCurrency, date }));
-      const rows = await fetchRateChunks(api, pairs);
+      let invalidated = false;
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (!sameKey(event.query.queryKey, key)) return;
+        // TanStack Query suppresses repeat `invalidate` events while `isInvalidated` is already true,
+        // so also discard writes when an already-invalidated fetch is overtaken by a newer success write.
+        if (
+          (event.type === 'updated' && (event.action.type === 'invalidate' || (startedInvalidated && event.action.type === 'success'))) ||
+          event.type === 'removed'
+        ) {
+          invalidated = true;
+        }
+      });
+      let rows;
+      try {
+        rows = await fetchRateChunks(api, pairs, limit);
+      } finally {
+        unsubscribe();
+      }
       const cacheUpdates: FxRateCache = {};
       let hasUpdates = false;
       for (const r of rows) {
@@ -130,7 +181,7 @@ export function createFxRateFetcher(api: HostAPI, queryClient: QueryClient): FxR
           hasUpdates = true;
         }
       }
-      if (hasUpdates) {
+      if (hasUpdates && !invalidated) {
         const latest = readFreshCache(key) ?? {};
         queryClient.setQueryData<FxRateCache>(key, { ...latest, ...cacheUpdates });
       }
