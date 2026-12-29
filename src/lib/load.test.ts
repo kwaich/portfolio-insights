@@ -3,7 +3,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeActivity, makeAsset, makeHostApi, makeQuote, makeSettings } from '../test/factories';
 import { attribute } from './attribution/attribute';
 import { addDays } from './attribution/series';
-import { calendarDay, createFxRateFetcher, loadAttributionInput, loadBase, loadPerformance, loadTwr, resyncPrices } from './load';
+import {
+  calendarDay,
+  createFxRateFetcher,
+  loadAttributionInput,
+  loadBase,
+  loadPerformance,
+  loadTwr,
+  resyncPrices,
+  subscribePortfolioUpdates,
+} from './load';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -742,6 +751,82 @@ describe('resyncPrices', () => {
     const res = attribute(loaded.input);
     expect(res.lines.find((l) => l.key === 'asset:OPT')?.endValue.toNumber()).toBe(0);
     expect(res.lines.find((l) => l.key === 'asset:OPT')?.gain.toNumber()).toBe(-5);
+  });
+
+  it('batches multiple assetIds in a single market.sync call and skips empty arrays', async () => {
+    const { api, hostApi } = makeHostApi();
+    await resyncPrices(hostApi, []);
+    await resyncPrices(hostApi, [' ', '']);
+    await resyncPrices(hostApi, ' ');
+    expect(api.events.portfolio.onUpdateComplete).not.toHaveBeenCalled();
+    expect(api.market.sync).not.toHaveBeenCalled();
+
+    let emit!: () => void;
+    api.events.portfolio.onUpdateComplete.mockImplementation(async (cb) => {
+      emit = () => cb({ payload: undefined } as never);
+      return () => {};
+    });
+    const p = resyncPrices(hostApi, ['A', 'B', 'A', '']);
+    await vi.waitFor(() => expect(api.market.sync).toHaveBeenCalledWith(['A', 'B'], true));
+    emit();
+    await p;
+  });
+});
+
+describe('subscribePortfolioUpdates', () => {
+  it('ignores suppressed updates and safely unlistens when resolved after teardown', async () => {
+    const { api, hostApi } = makeHostApi();
+    let resolveListen!: (u: () => void) => void;
+    const unlisten = vi.fn();
+    let cb!: () => void;
+    api.events.portfolio.onUpdateComplete.mockImplementation((handler) => {
+      cb = () => handler({ payload: undefined } as never);
+      return new Promise((r) => {
+        resolveListen = r;
+      });
+    });
+
+    let suppressed = true;
+    const onUpdate = vi.fn();
+    const stop = subscribePortfolioUpdates(hostApi, onUpdate, () => suppressed);
+    cb();
+    expect(onUpdate).not.toHaveBeenCalled();
+    suppressed = false;
+    cb();
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+
+    stop();
+    cb();
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    resolveListen(unlisten);
+    await Promise.resolve();
+    expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles synchronous throw, rejected subscription, and throwing unlistener without leaking unhandled rejections', async () => {
+    const { api, hostApi } = makeHostApi();
+
+    api.events.portfolio.onUpdateComplete.mockImplementationOnce(() => {
+      throw new Error('sync subscribe error');
+    });
+    const stopSyncThrow = subscribePortfolioUpdates(hostApi, vi.fn(), () => false);
+    expect(() => stopSyncThrow()).not.toThrow();
+
+    api.events.portfolio.onUpdateComplete.mockRejectedValueOnce(new Error('async subscribe error'));
+    const stopAsyncReject = subscribePortfolioUpdates(hostApi, vi.fn(), () => false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(() => stopAsyncReject()).not.toThrow();
+
+    const throwingUnlisten = vi.fn(() => {
+      throw new Error('teardown boom');
+    });
+    api.events.portfolio.onUpdateComplete.mockResolvedValueOnce(throwingUnlisten);
+    const stopTeardownThrow = subscribePortfolioUpdates(hostApi, vi.fn(), () => false);
+    await Promise.resolve();
+    expect(() => stopTeardownThrow()).not.toThrow();
+    expect(() => stopTeardownThrow()).not.toThrow();
+    expect(throwingUnlisten).toHaveBeenCalledTimes(1);
   });
 });
 

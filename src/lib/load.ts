@@ -426,21 +426,24 @@ export async function loadTwr(api: HostAPI, accountIds: string[], start: string,
 
 const makeAbortError = () => Object.assign(new Error('Price re-sync cancelled'), { name: 'AbortError' });
 
+const safeUnlisten = (u: UnlistenFn) => {
+  try {
+    u();
+  } catch {
+    // Ignore listener teardown errors so remaining unlisteners and settlement still run.
+  }
+};
+
 /**
- * Re-download an asset's quote history. `market.sync` only queues a background job on the
- * host, so wait for Wealthfolio's portfolio-update event before reporting completion.
+ * Re-download quote history for one or more assets. `market.sync` only queues a background job on
+ * the host, so wait for Wealthfolio's portfolio-update event before reporting completion.
  */
-export async function resyncPrices(api: HostAPI, assetId: string, signal?: AbortSignal): Promise<void> {
+export async function resyncPrices(api: HostAPI, assetIds: string | string[], signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw makeAbortError();
+  const ids = [...new Set((Array.isArray(assetIds) ? assetIds : [assetIds]).map((id) => id.trim()).filter(Boolean))];
+  if (ids.length === 0) return;
   let settled = false;
   const unlisteners: UnlistenFn[] = [];
-  const safeUnlisten = (u: UnlistenFn) => {
-    try {
-      u();
-    } catch {
-      // Ignore listener teardown errors so remaining unlisteners and settlement still run.
-    }
-  };
   const cleanup = () => {
     for (const u of unlisteners.splice(0)) safeUnlisten(u);
   };
@@ -469,8 +472,43 @@ export async function resyncPrices(api: HostAPI, assetId: string, signal?: Abort
     ])
       .then(() => {
         if (settled) return;
-        return api.market.sync([assetId], true);
+        return api.market.sync(ids, true);
       })
       .catch((e: unknown) => finish(() => reject(e)));
   });
+}
+
+/**
+ * Subscribe passively to Wealthfolio's `portfolio:update-complete` event, skipping notifications
+ * while `isSuppressed()` is true (e.g., during our own active `resyncPrices` mutation).
+ * Returns an idempotent teardown function that safely handles late subscription resolution and errors.
+ */
+export function subscribePortfolioUpdates(api: HostAPI, onUpdate: () => void, isSuppressed: () => boolean): () => void {
+  let disposed = false;
+  let unlisten: UnlistenFn | undefined;
+  try {
+    Promise.resolve(
+      api.events.portfolio.onUpdateComplete(() => {
+        if (!disposed && !isSuppressed()) onUpdate();
+      }),
+    ).then(
+      (u) => {
+        if (disposed) safeUnlisten(u);
+        else unlisten = u;
+      },
+      () => {
+        // Ignore host subscription failure so unmount/teardown cannot leak an unhandled rejection.
+      },
+    );
+  } catch {
+    // Ignore synchronous host subscription errors.
+  }
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    if (unlisten) {
+      safeUnlisten(unlisten);
+      unlisten = undefined;
+    }
+  };
 }
