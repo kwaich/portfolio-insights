@@ -28,7 +28,7 @@ interface Line {
   tradePrices: PricePoint[];
 }
 
-const INBOUND = new Set(['DEPOSIT', 'TRANSFER_IN']);
+const INBOUND = new Set(['DEPOSIT', 'TRANSFER_IN', 'CONVERSION_IN']);
 const BUY_CLOSE_SUBTYPES = new Set([
   'BTC',
   'BUY_TO_CLOSE',
@@ -54,11 +54,7 @@ const OPTION_CLOSE_SUBTYPES = new Set(['OPTION_EXPIRY', 'OPTION_EXPIRE', 'OPTION
 const isReinvestedIncome = (type: string, subtype?: string) =>
   (type === 'DIVIDEND' && (subtype === 'DRIP' || subtype === 'DIVIDEND_IN_KIND')) || (type === 'INTEREST' && subtype === 'STAKING_REWARD');
 
-const isOptionClose = (type: string, subtype: string | undefined, amount: Decimal) =>
-  type === 'ADJUSTMENT' &&
-  (subtype === 'OPTION_EXPIRY' ||
-    subtype === 'OPTION_EXPIRE' ||
-    ((subtype === 'OPTION_EXERCISE' || subtype === 'OPTION_ASSIGNMENT') && amount.isZero()));
+const isOptionSettlement = (type: string, subtype?: string) => type === 'ADJUSTMENT' && !!subtype && OPTION_CLOSE_SUBTYPES.has(subtype);
 
 // Mirrors Wealthfolio's `same_instant_rank` (normalize.rs): splits -> openings/inflows ->
 // mid-lifecycle adjustments -> outflows/sells -> option closures (so even unmarked same-day
@@ -74,6 +70,7 @@ function sameInstantRank(a: EngineActivity): number {
     case 'CREDIT':
     case 'INTEREST':
     case 'TRANSFER_IN':
+    case 'CONVERSION_IN':
       return 1;
     case 'BUY':
       return subtype && BUY_CLOSE_SUBTYPES.has(subtype) ? 3 : 1;
@@ -81,6 +78,7 @@ function sameInstantRank(a: EngineActivity): number {
       return subtype && SELL_OPEN_SUBTYPES.has(subtype) ? 1 : 3;
     case 'ADJUSTMENT':
       return subtype && OPTION_CLOSE_SUBTYPES.has(subtype) ? 4 : 2;
+    case 'CONVERSION_OUT':
     default:
       return 3;
   }
@@ -144,14 +142,21 @@ export function activeAssetIds(activities: EngineActivity[], start: string, end:
     const f = splitFactorOf(splits, a.assetId, a.date);
     const held = openingQty.get(a.assetId) ?? ZERO;
     const subtype = normSubtype(a.subtype);
-    const amount = num(a.amount).abs();
     let dq = ZERO;
     if (a.type === 'BUY') dq = q.times(f);
     else if (a.type === 'SELL') dq = q.times(f).neg();
     else if (isReinvestedIncome(a.type, subtype) && q.gt(0)) dq = q.times(f);
-    else if ((a.type === 'DEPOSIT' || a.type === 'WITHDRAWAL' || a.type === 'TRANSFER_IN' || a.type === 'TRANSFER_OUT') && !q.isZero()) {
+    else if (
+      (a.type === 'DEPOSIT' ||
+        a.type === 'WITHDRAWAL' ||
+        a.type === 'TRANSFER_IN' ||
+        a.type === 'TRANSFER_OUT' ||
+        a.type === 'CONVERSION_IN' ||
+        a.type === 'CONVERSION_OUT') &&
+      !q.isZero()
+    ) {
       dq = q.times(f).times(INBOUND.has(a.type) ? 1 : -1);
-    } else if (isOptionClose(a.type, subtype, amount)) {
+    } else if (isOptionSettlement(a.type, subtype) && !held.isZero()) {
       const expired = Decimal.min(!q.isZero() ? q.times(f) : held.abs(), held.abs());
       dq = expired.times(-held.s);
     }
@@ -354,7 +359,10 @@ export function attribute(input: AttributionInput): AttributionResult {
           add(cash(), { dq: net, kind: 'flow', amount: net });
           return;
         }
-        const isCost = a.type === 'FEE' || a.type === 'TAX' || (a.type === 'INTEREST' && a.accountType === 'CREDIT_CARD');
+        const isCost =
+          a.type === 'FEE' ||
+          a.type === 'TAX' ||
+          (a.type === 'INTEREST' && (a.accountType === 'CREDIT_CARD' || subtype === 'LIABILITY_INTEREST_ACCRUAL'));
         const net = isCost ? (amount.isZero() ? costs : amount).neg() : finalCash(q.times(p).minus(costs));
         if (a.assetId) {
           const asset = getAsset()!;
@@ -369,10 +377,13 @@ export function attribute(input: AttributionInput): AttributionResult {
       case 'DEPOSIT':
       case 'WITHDRAWAL':
       case 'TRANSFER_IN':
-      case 'TRANSFER_OUT': {
-        // Transfers stay marked `external: true`: matching same-day legs across tracked accounts cancel
-        // to zero in `externalFlows`, while single-account views, excluded HOLDINGS counterparties, and
-        // multi-day settlements need `external: true` to reconcile (`ActivityDetails` omits `sourceGroupId`).
+      case 'TRANSFER_OUT':
+      case 'CONVERSION_IN':
+      case 'CONVERSION_OUT': {
+        // Transfers and conversions stay marked `external: true`: matching same-day legs across tracked
+        // accounts cancel to zero in `externalFlows`, while single-account views, excluded HOLDINGS
+        // counterparties, FX/swap spreads, and multi-day settlements need `external: true` to reconcile
+        // (`ActivityDetails` omits `sourceGroupId`).
         const sign = INBOUND.has(a.type) ? 1 : -1;
         if (a.assetId && !q.isZero()) {
           const asset = getAsset()!;
@@ -391,14 +402,45 @@ export function attribute(input: AttributionInput): AttributionResult {
       case 'SPLIT':
         return;
       case 'ADJUSTMENT':
-        if (a.assetId && isOptionClose(a.type, subtype, amount)) {
+        if (subtype === 'RETURN_OF_CAPITAL' && a.assetId) {
           const asset = getAsset()!;
-          // Like Wealthfolio: the position (long or short) shrinks toward zero with no proceeds,
-          // so the value lost at expiry/zero-cash exercise lands in the price effect.
+          const net = finalCash(q.times(p).minus(costs));
+          add(asset, { dq: ZERO, kind: 'flow', amount: net.neg() });
+          add(cash(), { dq: net, kind: 'flow', amount: net });
+          return;
+        }
+        if (subtype === 'NOTIONAL_DISTRIBUTION') return;
+        if (subtype === 'LIABILITY_INTEREST_ACCRUAL') {
+          const net = (amount.isZero() ? costs : amount).neg();
+          if (a.assetId) {
+            const asset = getAsset()!;
+            add(asset, { dq: ZERO, kind: 'income', amount: net });
+            add(cash(), { dq: net, kind: 'flow', amount: net });
+          } else {
+            add(cash(), { dq: net, kind: 'income', amount: net });
+          }
+          return;
+        }
+        if (subtype === 'LIABILITY_PRINCIPAL_PAYMENT') {
+          const value = rawAmount.lt(0) ? rawAmount : amount.neg();
+          add(cash(), { dq: value, kind: 'flow', amount: value, external: true });
+          return;
+        }
+        if (a.assetId && isOptionSettlement(a.type, subtype)) {
+          const asset = getAsset()!;
+          // Like Wealthfolio: the position (long or short) shrinks toward zero; expiry and
+          // zero-cash exercise/assignment realize no proceeds, while cash-settled ones move cash.
           const held = sum(asset.events.map((e) => e.dq));
           const expired = Decimal.min(!q.isZero() ? q.times(splitFactor(asset.id, a.date)) : held.abs(), held.abs());
-          if (costs.gt(0)) warnings.push(`Ignored fee/tax on ${subtype} adjustment for ${asset.id} on ${a.date}`);
-          add(asset, { dq: expired.times(-held.s), kind: 'flow', amount: ZERO });
+          const dq = held.isZero() ? ZERO : expired.times(-held.s);
+          if (amount.gt(0) && (subtype === 'OPTION_EXERCISE' || subtype === 'OPTION_ASSIGNMENT')) {
+            const cashSigned = rawAmount.lt(0) ? rawAmount : held.gt(0) ? amount : amount.neg();
+            add(asset, { dq, kind: 'flow', amount: cashSigned.neg() });
+            add(cash(), { dq: cashSigned, kind: 'flow', amount: cashSigned });
+          } else {
+            if (costs.gt(0)) warnings.push(`Ignored fee/tax on ${subtype} adjustment for ${asset.id} on ${a.date}`);
+            add(asset, { dq, kind: 'flow', amount: ZERO });
+          }
           return;
         }
       // falls through: other adjustments are not modelled

@@ -3,9 +3,9 @@ import type Decimal from 'decimal.js';
 /** Dates are calendar days, YYYY-MM-DD. Money/quantity fields are decimal strings. */
 export interface EngineActivity {
   date: string;
-  /** BUY, SELL, SPLIT, DIVIDEND, INTEREST, DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT, FEE, TAX, CREDIT, ADJUSTMENT */
+  /** BUY, SELL, SPLIT, DIVIDEND, INTEREST, DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT, CONVERSION_IN, CONVERSION_OUT, FEE, TAX, CREDIT, ADJUSTMENT */
   type: string;
-  /** Subtypes handled by the engine: OPTION_EXPIRY/OPTION_EXPIRE, zero-cash OPTION_EXERCISE/OPTION_ASSIGNMENT, DRIP, DIVIDEND_IN_KIND, STAKING_REWARD, RETURN_OF_CAPITAL, BONUS. */
+  /** Subtypes handled by the engine: OPTION_EXPIRY/OPTION_EXPIRE, OPTION_EXERCISE/OPTION_ASSIGNMENT (zero-cash or cash-settled), DRIP, DIVIDEND_IN_KIND, STAKING_REWARD, RETURN_OF_CAPITAL (DIVIDEND or ADJUSTMENT), NOTIONAL_DISTRIBUTION, LIABILITY_INTEREST_ACCRUAL, LIABILITY_PRINCIPAL_PAYMENT, BONUS. */
   subtype?: string | null;
   /** Omit for pure cash activities. */
   assetId?: string | null;
