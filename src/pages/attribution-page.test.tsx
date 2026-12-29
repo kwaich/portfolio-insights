@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as attributeModule from '../lib/attribution/attribute';
 import type { AttributionResult, Components, LineResult } from '../lib/attribution/types';
 import { makeAccount, makeActivity, makeAddonContext, makeAsset, makeQuote, makeSettings } from '../test/factories';
+import { mockToggleBalanceVisibility, setMockBalanceHidden } from '../test/mocks/wealthfolio-ui';
 import { AttributionPage, fxMoveLabel, niceAxis } from './attribution-page';
 
 vi.mock('../lib/attribution/attribute', { spy: true });
@@ -165,6 +166,7 @@ describe('AttributionPage', () => {
   });
 
   afterEach(() => {
+    setMockBalanceHidden(false);
     vi.useRealTimers();
   });
 
@@ -196,7 +198,7 @@ describe('AttributionPage', () => {
     expect(within(dataNotes).getByText(/Old Snapshot/)).toBeInTheDocument();
 
     // Chart data sorted descending by contribution and long Morningstar name truncated to 19 chars + ellipsis.
-    const chartEl = screen.getByTestId('bar-chart');
+    const chartEl = screen.getByTestId('composed-chart');
     const chartData = JSON.parse(chartEl.getAttribute('data-chart-data') ?? '[]') as { name: string }[];
     expect(chartData.map((d) => d.name)).toEqual(['D05', 'Global Equity Index Fund Class A']);
     const ticks = screen.getByTestId('y-axis-ticks');
@@ -206,12 +208,12 @@ describe('AttributionPage', () => {
     const tooltipContent = screen.getByTestId('chart-tooltip-content');
     expect(tooltipContent).toHaveTextContent('Price');
     expect(tooltipContent).toHaveTextContent('1.23%');
-    expect(tooltipContent).toHaveTextContent('customKey');
-    expect(tooltipContent).toHaveTextContent('0.50%');
+    expect(tooltipContent).toHaveTextContent('Net total');
+    expect(tooltipContent).not.toHaveTextContent('customKey');
 
     // Table header carries base currency and footer shows Total.
     expect(screen.getByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
-    expect(screen.getByText('USD')).toBeInTheDocument(); // foreign currency badge
+    expect(within(screen.getByRole('table')).getByText('USD')).toBeInTheDocument(); // foreign currency badge
     expect(screen.getByText('Total')).toBeInTheDocument();
   });
 
@@ -259,7 +261,7 @@ describe('AttributionPage', () => {
     });
     expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
     expect(badFields.api.logger.warn).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('Account')).toHaveValue('all');
+    expect(screen.getByRole('button', { name: 'All accounts' })).toBeInTheDocument();
     badFields.unmount();
 
     // 3. Saved inverted custom range drops `to` and prompts user to finish range.
@@ -312,7 +314,8 @@ describe('AttributionPage', () => {
         'Average portfolio value was negative during this period (for example, due to missing cash deposits), so contributions cannot be computed.',
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByTestId('bar-chart')).not.toBeInTheDocument();
+    expect(screen.getByText('% unavailable when average capital is zero or negative')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '%' })).toBeDisabled();
     expect(screen.getByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
   });
 
@@ -381,16 +384,18 @@ describe('AttributionPage', () => {
     expect(tbody().getByText('D05')).toBeInTheDocument();
     expect(tbody().getByText('MSFT')).toBeInTheDocument();
 
-    await user.selectOptions(screen.getByLabelText('Account'), 'a3');
+    await user.click(screen.getByRole('button', { name: 'All accounts' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Secondary Brokerage' }));
     await waitFor(() => {
       expect(tbody().queryByText('D05')).not.toBeInTheDocument();
     });
     expect(tbody().getByText('MSFT')).toBeInTheDocument();
-    expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountId":"a3"'));
+    expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":["a3"]'));
 
-    await user.selectOptions(screen.getByLabelText('Account'), 'a2');
+    await user.click(screen.getByRole('checkbox', { name: 'Secondary Brokerage' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Old Snapshot' }));
     expect(await screen.findByText('No holdings in this period.')).toBeInTheDocument();
-    expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountId":"a2"'));
+    expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":["a2"]'));
   });
 
   it('sorts holdings table by toggling direction and applying column defaults', async () => {
@@ -624,9 +629,9 @@ describe('AttributionPage', () => {
       deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountId: 'gone' }));
     });
     expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Account')).toHaveValue('all');
+    expect(screen.getByRole('button', { name: 'All accounts' })).toBeInTheDocument();
     await user.click(screen.getByRole('radio', { name: '1M' }));
-    expect(deleted.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountId":"all"'));
+    expect(deleted.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":[]'));
     deleted.unmount();
   });
 
@@ -692,7 +697,7 @@ describe('AttributionPage', () => {
 
     page.unmount();
     await new Promise((r) => setTimeout(r, 0));
-    expect(unlistenComplete).toHaveBeenCalledTimes(1);
+    expect(unlistenComplete).toHaveBeenCalledTimes(2);
     expect(unlistenError).toHaveBeenCalledTimes(1);
     expect(page.api.toast.error).not.toHaveBeenCalled();
   });
@@ -1040,7 +1045,7 @@ describe('AttributionPage', () => {
       expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
 
       expect(screen.getByTestId('chart-legend')).toHaveAttribute('data-legend-order', 'price,fx,income');
-      expect(screen.getByTestId('contribution-chart')).toHaveStyle({ height: `${6 * 26 + 60}px` });
+      expect(screen.getByTestId('contribution-chart')).toHaveStyle({ height: `${5 * 26 + 60}px` });
     });
 
     it('fits the X axis domain and ticks to the stacked bars', async () => {
@@ -1143,12 +1148,12 @@ describe('AttributionPage', () => {
       const user = userEvent.setup();
       const { api } = renderPage(seedStandardPortfolio);
 
-      expect(await screen.findByTestId('bar-chart')).toBeInTheDocument();
-      expect(screen.queryByTestId('composed-chart')).not.toBeInTheDocument();
+      expect(await screen.findByTestId('composed-chart')).toHaveAttribute('data-layout', 'vertical');
+      expect(screen.queryByTestId('chart-line')).not.toBeInTheDocument();
 
       await user.click(screen.getByRole('radio', { name: 'Over time' }));
-      expect(await screen.findByTestId('composed-chart')).toBeInTheDocument();
-      expect(screen.queryByTestId('bar-chart')).not.toBeInTheDocument();
+      expect(await screen.findByTestId('chart-line')).toBeInTheDocument();
+      expect(screen.getByTestId('composed-chart')).not.toHaveAttribute('data-layout', 'vertical');
       expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"chartView":"cumulative"'));
     });
 
@@ -1272,6 +1277,426 @@ describe('AttributionPage', () => {
       await user.click(screen.getByRole('button', { name: 'Return' }));
       expect(bodyLabels()[0]).toContain('Global Equity Index Fund Class A');
       expect(bodyLabels()[1]).toContain('SHORT');
+    });
+  });
+
+  describe('Plan 3 host integration and toolbar', () => {
+    it('migrates legacy accountId prefs to accountIds and falls back to All accounts for deleted IDs', async () => {
+      const user = userEvent.setup();
+      const seedTwoAccounts = (deps: ReturnType<typeof makeAddonContext>) => {
+        seedStandardPortfolio(deps);
+        deps.api.accounts.getAll.mockResolvedValue([
+          makeAccount({ id: 'a1', name: 'Main Brokerage', trackingMode: 'TRANSACTIONS' }),
+          makeAccount({ id: 'a3', name: 'Secondary Brokerage', trackingMode: 'TRANSACTIONS' }),
+        ]);
+        deps.api.activities.getAll.mockResolvedValue([
+          makeActivity({
+            accountId: 'a1',
+            date: new Date(2025, 11, 31),
+            activityType: 'BUY',
+            assetId: 'LOCAL',
+            assetSymbol: 'D05',
+            assetName: 'DBS Group',
+            quantity: '100',
+            unitPrice: '40',
+            currency: 'SGD',
+          }),
+          makeActivity({
+            accountId: 'a3',
+            date: new Date(2025, 11, 31),
+            activityType: 'BUY',
+            assetId: 'SEC1',
+            assetSymbol: 'MSFT',
+            assetName: 'Microsoft',
+            quantity: '5',
+            unitPrice: '300',
+            currency: 'SGD',
+          }),
+        ]);
+        deps.api.quotes.getHistory.mockImplementation(async (id) => [
+          makeQuote({ assetId: id, timestamp: '2025-12-31T00:00:00Z', close: 100, currency: 'SGD' }),
+          makeQuote({ assetId: id, timestamp: '2026-03-20T00:00:00Z', close: 110, currency: 'SGD' }),
+        ]);
+      };
+
+      const migrated = renderPage((deps) => {
+        seedTwoAccounts(deps);
+        deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountId: 'a1' }));
+      });
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Main Brokerage' })).toBeInTheDocument();
+      const tbody = () => within(screen.getByRole('table').querySelector('tbody')!);
+      expect(tbody().getByText('D05')).toBeInTheDocument();
+      expect(tbody().queryByText('MSFT')).not.toBeInTheDocument();
+      await user.click(screen.getByRole('radio', { name: '1M' }));
+      await waitFor(() => {
+        expect(migrated.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":["a1"]'));
+      });
+      expect(migrated.api.storage.set.mock.calls.at(-1)?.[1]).not.toContain('"accountId":');
+      migrated.unmount();
+
+      const deleted = renderPage((deps) => {
+        seedTwoAccounts(deps);
+        deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountIds: ['deleted-1', 'deleted-2'] }));
+      });
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'All accounts' })).toBeInTheDocument();
+      expect(tbody().getByText('D05')).toBeInTheDocument();
+      expect(tbody().getByText('MSFT')).toBeInTheDocument();
+      await user.click(screen.getByRole('radio', { name: '1M' }));
+      await waitFor(() => {
+        expect(deleted.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":[]'));
+      });
+      deleted.unmount();
+
+      const partial = renderPage((deps) => {
+        seedTwoAccounts(deps);
+        deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountIds: ['a1', 'deleted-1'] }));
+      });
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Main Brokerage' })).toBeInTheDocument();
+      expect(tbody().getByText('D05')).toBeInTheDocument();
+      expect(tbody().queryByText('MSFT')).not.toBeInTheDocument();
+      partial.unmount();
+    });
+
+    it('masks all monetary amounts when useBalancePrivacy is hidden, keeps % visible, and never calls toggleBalanceVisibility', async () => {
+      const user = userEvent.setup();
+      setMockBalanceHidden(true);
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+        fakeResult(
+          [
+            fakeLine({
+              id: 'LOCAL',
+              currency: 'SGD',
+              startValue: D(1000),
+              endValue: D(1200),
+              netFlows: D(50),
+              income: D(30),
+              grossIncome: D(40),
+              feesAndTaxes: D(-10),
+              priceEffect: D(120),
+              fxEffect: ZERO,
+              gain: D(150),
+              contributionPp: D(15),
+              pricePp: D(12),
+              fxPp: ZERO,
+              incomePp: D(3),
+              averageWeightPct: D(80),
+              standaloneReturnPct: D(15),
+              startPrice: D(40),
+              endPrice: D(45),
+            }),
+            fakeLine({ id: 'SGD', kind: 'cash', currency: 'SGD' }),
+          ],
+          {
+            startValue: D(1100),
+            endValue: D(1300),
+            netFlows: D(50),
+            income: D(30),
+            grossIncome: D(40),
+            feesAndTaxes: D(-10),
+            priceEffect: D(120),
+            fxEffect: ZERO,
+            gain: D(150),
+            contributionPp: D(15),
+            pricePp: D(12),
+            fxPp: ZERO,
+            incomePp: D(3),
+          },
+        ),
+      );
+
+      renderPage(seedStandardPortfolio);
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+      // Summary masks money (Price, FX, Income, plus Gross income & Fees & taxes in tooltip) while keeping % visible.
+      const breakdown = within(screen.getByRole('list', { name: 'Return breakdown' }));
+      expect(breakdown.getAllByText('••••')).toHaveLength(5);
+      expect(breakdown.getByText('+12.00%')).toHaveClass('text-success');
+      expect(breakdown.getByText('+3.00%')).toHaveClass('text-success');
+
+      // Table row masks Start, End, Net flows, Income (+ tooltip), Price effect, Gain, and omits money tone classes.
+      const row = cellsOf(rowOf('D05'));
+      for (const idx of [1, 2, 3, INCOME, PRICE, 7]) {
+        expect(row[idx]).toHaveTextContent('••••');
+        expect(row[idx]).not.toHaveClass('text-success');
+        expect(row[idx]).not.toHaveClass('text-destructive');
+      }
+      expect(row[PRICE]).toHaveTextContent('+12.00%');
+      expect(row[PRICE].querySelector('div')).toHaveClass('text-success');
+      expect(row[8]).toHaveTextContent('+15.00%');
+      expect(row[8]).toHaveClass('text-success');
+      expect(row[9]).toHaveTextContent('+80.00%');
+      expect(row[10]).toHaveTextContent('+15.00%');
+
+      const incomeTooltip = within(row[INCOME]).getByRole('tooltip');
+      expect(incomeTooltip).toHaveTextContent('••••');
+      expect(incomeTooltip).not.toHaveTextContent('40.00');
+      expect(incomeTooltip).not.toHaveTextContent('10.00');
+
+      // Footer Total masks monetary columns without coloring them, keeps % visible.
+      const footerCells = cellsOf(screen.getByRole('table').querySelector('tfoot tr')!);
+      for (const idx of [1, 2, 3, INCOME, PRICE, FX, 7]) {
+        expect(footerCells[idx]).toHaveTextContent('••••');
+        expect(footerCells[idx]).not.toHaveClass('text-success');
+        expect(footerCells[idx]).not.toHaveClass('text-destructive');
+      }
+      expect(footerCells[8]).toHaveTextContent('+15.00%');
+
+      // Structurally N/A dashes stay dashes on base cash.
+      const cashRow = cellsOf(rowOf('Cash SGD'));
+      expect(cashRow[PRICE]).toHaveTextContent('–');
+      expect(cashRow[FX]).toHaveTextContent('–');
+
+      // Chart in base currency mode hides axis and masks tooltip values.
+      await user.click(screen.getByRole('button', { name: 'SGD' }));
+      expect(screen.getByTestId('x-axis-sample')).toHaveAttribute('data-hide', 'true');
+      expect(screen.getByTestId('chart-tooltip-content')).toHaveTextContent('••••');
+
+      // HoldingDrawer masks monetary values while keeping % move visible.
+      await user.click(within(rowOf('D05')).getByRole('button', { name: 'D05' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog).toHaveTextContent('•••• (+12.50%)');
+      expect(dialog).not.toHaveTextContent('150.00');
+
+      // Strictly read-only hook usage.
+      expect(mockToggleBalanceVisibility).not.toHaveBeenCalled();
+    });
+
+    it('filters rows with TableToolbar without altering footer totals and exports/copies filtered CSV', async () => {
+      const user = userEvent.setup();
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      try {
+        vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+          fakeResult(
+            [
+              fakeLine({
+                id: 'LOCAL',
+                currency: 'SGD',
+                gain: D(500),
+                contributionPp: D(5),
+                priceEffect: D(500),
+                pricePp: D(5),
+              }),
+              fakeLine({
+                id: 'LONG',
+                currency: 'USD',
+                gain: D(-100),
+                contributionPp: D(-1),
+                priceEffect: D(-100),
+                pricePp: D(-1),
+                closed: true,
+              }),
+              fakeLine({ id: 'SGD', kind: 'cash', currency: 'SGD' }),
+            ],
+            { gain: D(400), contributionPp: D(4), priceEffect: D(400), pricePp: D(4), startValue: D(10000), endValue: D(10400) },
+          ),
+        );
+
+        const { api } = renderPage(seedStandardPortfolio);
+        expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+        const footerText = () => screen.getByRole('table').querySelector('tfoot')!.textContent;
+        const initialFooter = footerText();
+        const tbody = () => within(screen.getByRole('table').querySelector('tbody')!);
+        expect(tbody().getByText('Cash SGD')).toBeInTheDocument();
+        expect(tbody().getByText('D05')).toBeInTheDocument();
+        expect(tbody().getByText('Global Equity Index Fund Class A')).toBeInTheDocument();
+
+        // Hide cash removes Cash SGD while preserving footer total.
+        await user.click(screen.getByRole('switch', { name: 'Hide cash' }));
+        expect(tbody().queryByText('Cash SGD')).not.toBeInTheDocument();
+        expect(footerText()).toBe(initialFooter);
+
+        // Search matches fullNames[row.id] ('DBS Group' -> D05) while preserving footer total.
+        await user.type(screen.getByRole('searchbox', { name: 'Search holdings' }), 'dbs group');
+        expect(tbody().getByText('D05')).toBeInTheDocument();
+        expect(tbody().queryByText('Global Equity Index Fund Class A')).not.toBeInTheDocument();
+        expect(footerText()).toBe(initialFooter);
+
+        // Export CSV exports the filtered row (D05) plus the portfolio Total row.
+        await user.click(screen.getByRole('button', { name: 'Export CSV' }));
+        await waitFor(() => {
+          expect(api.files.openSaveDialog).toHaveBeenCalledTimes(1);
+        });
+        const [csvArg, filenameArg] = api.files.openSaveDialog.mock.calls[0];
+        expect(filenameArg).toBe('portfolio-insights-2025-12-31-to-2026-03-20.csv');
+        expect(csvArg).toContain('D05,SGD');
+        expect(csvArg).not.toContain('Global Equity Index Fund Class A');
+        expect(csvArg).toContain('Total,SGD,10000.00,10400.00');
+        expect(api.toast.success).toHaveBeenCalledWith(`Saved ${filenameArg}.`);
+
+        // Copy CSV copies the same CSV to clipboard.
+        await user.click(screen.getByRole('button', { name: 'Copy CSV' }));
+        await waitFor(() => {
+          expect(writeText).toHaveBeenCalledWith(csvArg);
+        });
+        expect(api.toast.success).toHaveBeenCalledWith('CSV copied to clipboard.');
+
+        // Currency filter + Hide closed when search is cleared.
+        await user.clear(screen.getByRole('searchbox', { name: 'Search holdings' }));
+        await user.click(screen.getByRole('switch', { name: 'Hide closed' }));
+        expect(tbody().queryByText('Global Equity Index Fund Class A')).not.toBeInTheDocument();
+
+        await user.selectOptions(screen.getByLabelText('Currency'), 'USD');
+        expect(await screen.findByText('No rows match the current filters.')).toBeInTheDocument();
+        expect(footerText()).toBe(initialFooter);
+
+        // Cash/closed toggles hide when grouped by currency.
+        await user.selectOptions(screen.getByLabelText('Group by'), 'currency');
+        expect(screen.queryByRole('switch', { name: 'Hide cash' })).not.toBeInTheDocument();
+      } finally {
+        if (origClipboard) Object.defineProperty(navigator, 'clipboard', origClipboard);
+        else delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    });
+
+    it('calls api.market.sync once with all gapped asset IDs when clicking Re-sync all', async () => {
+      const user = userEvent.setup();
+      let emitComplete!: () => void;
+      let hasGaps = true;
+      const { api } = renderPage((deps) => {
+        deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+        deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+        deps.api.activities.getAll.mockResolvedValue([
+          makeActivity({
+            accountId: 'a1',
+            date: new Date(2025, 11, 31),
+            activityType: 'BUY',
+            assetId: 'GAP1',
+            assetSymbol: 'G1',
+            quantity: '10',
+            unitPrice: '10',
+            currency: 'SGD',
+          }),
+          makeActivity({
+            accountId: 'a1',
+            date: new Date(2025, 11, 31),
+            activityType: 'BUY',
+            assetId: 'GAP2',
+            assetSymbol: 'G2',
+            quantity: '10',
+            unitPrice: '20',
+            currency: 'SGD',
+          }),
+        ]);
+        deps.api.quotes.getHistory.mockImplementation(async (id) =>
+          hasGaps
+            ? [makeQuote({ assetId: id, timestamp: '2025-12-31T00:00:00Z', close: 10, currency: 'SGD' })]
+            : [
+                makeQuote({ assetId: id, timestamp: '2025-12-31T00:00:00Z', close: 10, currency: 'SGD' }),
+                ...Array.from({ length: 20 }, (_, i) => {
+                  const d = new Date(2026, 0, 1 + i * 4);
+                  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                  return makeQuote({ assetId: id, timestamp: `${iso}T00:00:00Z`, close: 10 + i * 0.1, currency: 'SGD' });
+                }),
+                makeQuote({ assetId: id, timestamp: '2026-03-20T00:00:00Z', close: 12, currency: 'SGD' }),
+              ],
+        );
+        deps.api.events.portfolio.onUpdateComplete.mockImplementation(async (cb) => {
+          emitComplete = () => cb({ event: 'complete', payload: undefined } as never);
+          return () => {};
+        });
+        deps.api.market.sync.mockResolvedValue(undefined);
+      });
+
+      expect(await screen.findByText('Missing prices (2 holdings)')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Re-sync all' }));
+      await waitFor(() => {
+        expect(api.market.sync).toHaveBeenCalledTimes(1);
+      });
+      expect(api.market.sync).toHaveBeenCalledWith(['GAP1', 'GAP2'], true);
+      expect(screen.getByRole('button', { name: 'Re-syncing…' })).toBeDisabled();
+
+      // Lingering gaps after batch sync -> batch warning toast.
+      emitComplete();
+      await waitFor(() => {
+        expect(api.toast.warning).toHaveBeenCalledWith(expect.stringContaining('2 of 2 holdings still have missing prices'));
+      });
+
+      // Second batch sync closes gaps -> batch success toast.
+      hasGaps = false;
+      await user.click(screen.getByRole('button', { name: 'Re-sync all' }));
+      await waitFor(() => {
+        expect(api.market.sync).toHaveBeenCalledTimes(2);
+      });
+      emitComplete();
+      await waitFor(() => {
+        expect(api.toast.success).toHaveBeenCalledWith('Prices updated for 2 holdings.');
+      });
+    });
+
+    it('refreshes on passive onUpdateComplete when idle, ignores it while resync is in flight, and supports Year select and Refresh', async () => {
+      const user = userEvent.setup();
+      const completeListeners: Array<() => void> = [];
+      const { api, queryClient } = renderPage((deps) => {
+        deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+        deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+        deps.api.activities.getAll.mockResolvedValue([
+          makeActivity({
+            accountId: 'a1',
+            date: new Date(2024, 5, 1),
+            activityType: 'BUY',
+            assetId: 'GAP',
+            assetSymbol: 'GAPX',
+            quantity: '10',
+            unitPrice: '10',
+            currency: 'SGD',
+          }),
+        ]);
+        deps.api.quotes.getHistory.mockResolvedValue([
+          makeQuote({ assetId: 'GAP', timestamp: '2025-12-31T00:00:00Z', close: 10, currency: 'SGD' }),
+        ]);
+        deps.api.events.portfolio.onUpdateComplete.mockImplementation(async (cb) => {
+          const listener = () => cb({ event: 'complete', payload: undefined } as never);
+          completeListeners.push(listener);
+          return () => {};
+        });
+        deps.api.market.sync.mockResolvedValue(undefined);
+      });
+
+      expect(await screen.findByText('Missing prices (1 holding)')).toBeInTheDocument();
+      expect(completeListeners).toHaveLength(1);
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+      // 1. Passive event when idle invalidates portfolio-insights queries.
+      completeListeners[0]();
+      await waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['portfolio-insights'] });
+      });
+      await waitFor(() => {
+        expect(api.settings.get).toHaveBeenCalledTimes(2);
+      });
+
+      // 2. While resync is in flight, passive event is ignored.
+      invalidateSpy.mockClear();
+      await user.click(screen.getByRole('button', { name: 'Re-sync prices' }));
+      await waitFor(() => {
+        expect(api.market.sync).toHaveBeenCalledTimes(1);
+      });
+      expect(completeListeners).toHaveLength(2);
+      completeListeners[0]();
+      expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['portfolio-insights'] });
+
+      // Completing resync invalidates attribution cache (not via passive listener).
+      completeListeners[1]();
+      await waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['portfolio-insights', 'attribution'] });
+      });
+      expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['portfolio-insights'] });
+
+      // 3. Manual Refresh invalidates portfolio-insights.
+      invalidateSpy.mockClear();
+      await user.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['portfolio-insights'] });
+
+      // 4. Year Select picks a complete prior calendar year.
+      await user.selectOptions(screen.getByLabelText('Year'), 'YEAR:2025');
+      expect(await screen.findByText('Close of 2024-12-31 → 2025-12-31')).toBeInTheDocument();
+      expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"period":"YEAR:2025"'));
     });
   });
 });

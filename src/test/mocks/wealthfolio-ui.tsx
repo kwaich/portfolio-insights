@@ -15,6 +15,21 @@ import {
   type TdHTMLAttributes,
   type ThHTMLAttributes,
 } from 'react';
+import { vi } from 'vitest';
+
+let mockBalanceHidden = false;
+export const mockToggleBalanceVisibility = vi.fn();
+
+export function setMockBalanceHidden(hidden: boolean): void {
+  mockBalanceHidden = hidden;
+}
+
+export function useBalancePrivacy(): { isBalanceHidden: boolean; toggleBalanceVisibility: () => void } {
+  return {
+    isBalanceHidden: mockBalanceHidden,
+    toggleBalanceVisibility: mockToggleBalanceVisibility,
+  };
+}
 
 type DivProps = HTMLAttributes<HTMLDivElement>;
 
@@ -279,7 +294,7 @@ export function SelectItem({ value, children }: { value: string; children?: Reac
   return <option value={value}>{children}</option>;
 }
 
-export function SelectValue() {
+export function SelectValue(_props: { placeholder?: string }) {
   return null;
 }
 

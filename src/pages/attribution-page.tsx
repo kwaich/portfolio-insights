@@ -32,39 +32,31 @@ import {
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
+  useBalancePrivacy,
 } from '@wealthfolio/ui';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
-  ChartTooltip,
-  ChartTooltipContent,
-  ReferenceLine,
-  XAxis,
-  YAxis,
-  type ChartConfig,
-} from '@wealthfolio/ui/chart';
 import { format, isValid, parseISO } from 'date-fns';
 import Decimal from 'decimal.js';
-import { AlertTriangle, ArrowDown, ArrowUp } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AccountFilter } from '../components/attribution/account-filter';
+import { ContributionChart } from '../components/attribution/contribution-chart';
 import { CumulativeChart } from '../components/attribution/cumulative-chart';
 import { HoldingDrawer } from '../components/attribution/holding-drawer';
 import { SummaryCard } from '../components/attribution/summary-card';
+import { TableToolbar } from '../components/attribution/table-toolbar';
 import { attribute } from '../lib/attribution/attribute';
 import { buildRollup, isGroupBy, type GroupBy } from '../lib/attribution/rollup';
 import type { Components, LineResult } from '../lib/attribution/types';
-import { buildFxMoveMap, clampZero, displayNum, fmtPct, fxMoveLabel, niceAxis, ppToneClass, toneClass } from '../lib/format';
-import { calendarDay, createFxRateFetcher, loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
-import { isPeriod, periodRange, type Period } from '../lib/period';
+import { buildAttributionCsv, saveAttributionCsv } from '../lib/export-csv';
+import { buildFxMoveMap, displayNum, fmtPct, fxMoveLabel, niceAxis, ppToneClass, toneClass } from '../lib/format';
+import { calendarDay, createFxRateFetcher, loadAttributionInput, loadBase, resyncPrices, subscribePortfolioUpdates } from '../lib/load';
+import { PERIOD_VALUES, availableYears, isPeriod, periodRange, type Period } from '../lib/period';
 
 export { fxMoveLabel, niceAxis };
 
 const PREFS_KEY = 'ui.prefs';
 const ALL = 'all';
+const MASK = '••••';
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const HUNDRED = new Decimal(100);
 
@@ -92,13 +84,13 @@ function parseDay(s?: string): Date | undefined {
 
 interface Prefs {
   period: Period;
-  accountId: string;
+  accountIds: string[];
   from?: string;
   to?: string;
   groupBy: GroupBy;
   chartView: ChartView;
 }
-const DEFAULT_PREFS: Prefs = { period: 'YTD', accountId: ALL, groupBy: 'holding', chartView: 'bars' };
+const DEFAULT_PREFS: Prefs = { period: 'YTD', accountIds: [], groupBy: 'holding', chartView: 'bars' };
 
 function parsePrefs(raw: string | null): { prefs: Prefs; warning?: string } {
   if (!raw) return { prefs: DEFAULT_PREFS };
@@ -108,23 +100,34 @@ function parsePrefs(raw: string | null): { prefs: Prefs; warning?: string } {
   }
   const obj = parsed as Record<string, unknown>;
   const period = isPeriod(obj.period) ? obj.period : DEFAULT_PREFS.period;
-  const accountId = typeof obj.accountId === 'string' && obj.accountId.length > 0 ? obj.accountId : ALL;
+  let accountIds: string[] = [];
+  if (Array.isArray(obj.accountIds)) {
+    accountIds = [...new Set(obj.accountIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id !== ALL))];
+  } else if (typeof obj.accountId === 'string' && obj.accountId.length > 0 && obj.accountId !== ALL) {
+    accountIds = [obj.accountId];
+  }
   const from = typeof obj.from === 'string' && parseDay(obj.from) ? obj.from : undefined;
   const rawTo = typeof obj.to === 'string' && parseDay(obj.to) ? obj.to : undefined;
   const to = from && rawTo && from > rawTo ? undefined : rawTo;
   const groupBy = isGroupBy(obj.groupBy) ? obj.groupBy : DEFAULT_PREFS.groupBy;
   const chartView = isChartView(obj.chartView) ? obj.chartView : DEFAULT_PREFS.chartView;
-  return { prefs: { period, accountId, from, to, groupBy, chartView } };
+  return { prefs: { period, accountIds, from, to, groupBy, chartView } };
 }
 
-const PERIODS: { value: Period; label: string }[] = [
-  { value: '1M', label: '1M' },
-  { value: '3M', label: '3M' },
-  { value: 'YTD', label: 'YTD' },
-  { value: '1Y', label: '1Y' },
-  { value: 'ALL', label: 'Since inception' },
-  { value: 'CUSTOM', label: 'Custom' },
-];
+const PERIOD_LABELS: Record<(typeof PERIOD_VALUES)[number], string> = {
+  '1M': '1M',
+  '3M': '3M',
+  '6M': '6M',
+  YTD: 'YTD',
+  '1Y': '1Y',
+  '5Y': '5Y',
+  ALL: 'Since inception',
+  CUSTOM: 'Custom',
+};
+const PERIODS: { value: (typeof PERIOD_VALUES)[number]; label: string }[] = PERIOD_VALUES.map((value) => ({
+  value,
+  label: PERIOD_LABELS[value],
+}));
 
 type SortKey =
   | 'name'
@@ -151,17 +154,6 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: 'averageWeightPct', label: 'Avg weight' },
   { key: 'standaloneReturnPct', label: 'Return' },
 ];
-
-const chartConfig = {
-  price: { label: 'Price', color: 'var(--chart-1)' },
-  fx: { label: 'FX', color: 'var(--chart-2)' },
-  income: { label: 'Income', color: 'var(--chart-3)' },
-} satisfies ChartConfig;
-
-const LEGEND_ORDER = ['price', 'fx', 'income'];
-// Module-level so the Legend gets a stable prop (recharts re-dispatches its settings when it changes).
-const legendSorter = (item: { dataKey?: unknown }) => LEGEND_ORDER.indexOf(String(item.dataKey));
-const CHART_ROW_HEIGHT = 26;
 
 function useCalendarToday(timeZone?: string): Date {
   const [now, setNow] = useState(() => new Date());
@@ -220,28 +212,54 @@ function usePrefs(ctx: AddonContext) {
 }
 
 export function AttributionPage({ ctx }: { ctx: AddonContext }) {
+  const { isBalanceHidden } = useBalancePrivacy();
   const [prefs, updatePrefs] = usePrefs(ctx);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'contributionPp', desc: true });
   const [selection, setSelection] = useState<{ key: string; scope: string } | null>(null);
+  const [search, setSearch] = useState('');
+  const [currencyFilter, setCurrencyFilter] = useState(ALL);
+  const [hideCash, setHideCash] = useState(false);
+  const [hideClosed, setHideClosed] = useState(false);
 
   // Doesn't depend on the saved period or account, so it loads alongside them and survives period changes.
   const base = useQuery({ queryKey: ['portfolio-insights', 'base'], staleTime: 5 * 60_000, queryFn: () => loadBase(ctx.api) });
   const today = useCalendarToday(base.data?.settings.timezone);
 
-  const savedAccountId = prefs?.accountId ?? ALL;
-  const effectiveAccountId =
-    savedAccountId !== ALL && base.data && !base.data.accounts.some((a) => a.id === savedAccountId) ? ALL : savedAccountId;
+  const savedAccountIds = useMemo(() => prefs?.accountIds ?? [], [prefs?.accountIds]);
+  const effectiveAccountIds = useMemo(() => {
+    if (!base.data || savedAccountIds.length === 0) return savedAccountIds;
+    const valid = new Set(base.data.accounts.map((a) => a.id));
+    const filtered = savedAccountIds.filter((id) => valid.has(id));
+    return filtered.length === savedAccountIds.length ? savedAccountIds : filtered;
+  }, [base.data, savedAccountIds]);
   const savePrefs = (patch: Partial<Prefs>) =>
-    updatePrefs({ ...(effectiveAccountId !== savedAccountId ? { accountId: effectiveAccountId } : {}), ...patch });
-  const accountId = prefs && effectiveAccountId !== ALL ? effectiveAccountId : undefined;
+    updatePrefs({ ...(effectiveAccountIds !== savedAccountIds ? { accountIds: effectiveAccountIds } : {}), ...patch });
+  const scopeAccountIds = useMemo(
+    () => (prefs && effectiveAccountIds.length > 0 ? effectiveAccountIds : undefined),
+    [prefs, effectiveAccountIds],
+  );
+  const accountScopeKey = useMemo(() => (scopeAccountIds ? [...scopeAccountIds].sort().join(',') : ALL), [scopeAccountIds]);
   const groupBy: GroupBy = prefs?.groupBy ?? DEFAULT_PREFS.groupBy;
   const chartView: ChartView = prefs?.chartView ?? DEFAULT_PREFS.chartView;
   const custom = { from: parseDay(prefs?.from), to: parseDay(prefs?.to) };
   const range = prefs ? periodRange(prefs.period, today, custom) : undefined;
 
+  const firstActivityDay = useMemo(() => {
+    const activities = base.data?.activities;
+    if (!activities || activities.length === 0) return undefined;
+    const tz = base.data?.settings.timezone;
+    let earliest: string | undefined;
+    for (const a of activities) {
+      const d = calendarDay(a.date, tz);
+      if (!earliest || d < earliest) earliest = d;
+    }
+    return earliest;
+  }, [base.data?.activities, base.data?.settings.timezone]);
+  const years = useMemo(() => availableYears(firstActivityDay, today), [firstActivityDay, today]);
+
   const reportKey = useMemo(
-    () => ['portfolio-insights', 'attribution', accountId ?? ALL, range?.start ?? 'inception', range?.end] as const,
-    [accountId, range?.start, range?.end],
+    () => ['portfolio-insights', 'attribution', accountScopeKey, range?.start ?? 'inception', range?.end] as const,
+    [accountScopeKey, range?.start, range?.end],
   );
   const queryClient = useQueryClient();
   const fxFetcher = useMemo(() => createFxRateFetcher(ctx.api, queryClient), [ctx.api, queryClient]);
@@ -261,7 +279,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
       const loaded = await loadAttributionInput(
         ctx.api,
         base.data!,
-        { accountId, start: range!.start, end: range!.end },
+        { accountIds: scopeAccountIds, start: range!.start, end: range!.end },
         quoteHistory,
         fxFetcher,
       );
@@ -272,6 +290,8 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   const reportKeyRef = useRef<readonly unknown[]>(reportKey);
   const namesRef = useRef<Record<string, string>>({});
   const abortRef = useRef<AbortController | null>(null);
+  const syncingRef = useRef(false);
+  const activeSyncsRef = useRef(0);
   useEffect(() => {
     reportKeyRef.current = reportKey;
   }, [reportKey]);
@@ -279,34 +299,64 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     if (report.data?.names) namesRef.current = report.data.names;
   }, [report.data]);
   useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(
+    () =>
+      subscribePortfolioUpdates(
+        ctx.api,
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['portfolio-insights'] });
+        },
+        () => syncingRef.current,
+      ),
+    [ctx.api, queryClient],
+  );
 
   const loadError = base.error ?? report.error;
 
   const resync = useMutation({
-    mutationFn: async (assetId: string) => {
+    mutationFn: async (assetIds: string[]) => {
+      activeSyncsRef.current += 1;
+      syncingRef.current = true;
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
-      await resyncPrices(ctx.api, assetId, controller.signal);
+      await resyncPrices(ctx.api, assetIds, controller.signal);
       return controller;
     },
-    onSuccess: async (controller, assetId) => {
+    onSuccess: async (controller, assetIds) => {
       // Resolves once active report queries have refetched, so the cache holds the new gaps.
       await queryClient.invalidateQueries({ queryKey: ['portfolio-insights', 'attribution'] });
       if (controller.signal.aborted) return;
       const fresh = queryClient.getQueryData<typeof report.data>(reportKeyRef.current);
-      const line = fresh?.result.lines.find((l) => l.kind === 'asset' && l.id === assetId);
-      const name = fresh?.names[assetId] ?? namesRef.current[assetId] ?? assetId;
-      if (line?.gaps.length) {
-        const gaps = line.gaps.map((g) => `${g.from} to ${g.to}`).join(', ');
-        ctx.api.toast.warning(`${name}: still no prices from ${gaps} after re-sync. The last known price is used.`);
+      const uniqueIds = [...new Set(assetIds)];
+      if (uniqueIds.length === 1) {
+        const assetId = uniqueIds[0];
+        const line = fresh?.result.lines.find((l) => l.kind === 'asset' && l.id === assetId);
+        const name = fresh?.names[assetId] ?? namesRef.current[assetId] ?? assetId;
+        if (line?.gaps.length) {
+          const gaps = line.gaps.map((g) => `${g.from} to ${g.to}`).join(', ');
+          ctx.api.toast.warning(`${name}: still no prices from ${gaps} after re-sync. The last known price is used.`);
+        } else {
+          ctx.api.toast.success(`${name}: prices updated.`);
+        }
+        return;
+      }
+      const stillGapped = uniqueIds.filter((id) => fresh?.result.lines.some((l) => l.kind === 'asset' && l.id === id && l.gaps.length > 0));
+      if (stillGapped.length > 0) {
+        ctx.api.toast.warning(
+          `${stillGapped.length} of ${uniqueIds.length} holdings still have missing prices after re-sync. The last known price is used.`,
+        );
       } else {
-        ctx.api.toast.success(`${name}: prices updated.`);
+        ctx.api.toast.success(`Prices updated for ${uniqueIds.length} holdings.`);
       }
     },
     onError: (e) => {
       if (e instanceof Error && e.name === 'AbortError') return;
       ctx.api.toast.error(`Price re-sync failed: ${e instanceof Error ? e.message : String(e)}`);
+    },
+    onSettled: () => {
+      activeSyncsRef.current = Math.max(0, activeSyncsRef.current - 1);
+      syncingRef.current = activeSyncsRef.current > 0;
     },
   });
 
@@ -331,9 +381,28 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     [data, groupBy, base.data?.accounts, base.data?.assetMeta, nameOf],
   );
 
+  const currencies = useMemo(() => [...new Set(rollupRows.map((r) => r.currency).filter((c) => c.length > 0))].sort(), [rollupRows]);
+  const activeCurrency = currencyFilter !== ALL && !currencies.includes(currencyFilter) ? ALL : currencyFilter;
+
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rollupRows.filter((row) => {
+      if (activeCurrency !== ALL && row.currency !== activeCurrency) return false;
+      if (groupBy === 'holding') {
+        if (hideCash && row.kind === 'cash') return false;
+        if (hideClosed && row.closed) return false;
+      }
+      if (q) {
+        const fullName = row.kind === 'asset' ? (data?.fullNames[row.id] ?? '') : '';
+        if (!row.label.toLowerCase().includes(q) && !fullName.toLowerCase().includes(q)) return false;
+      }
+      return true;
+    });
+  }, [rollupRows, activeCurrency, groupBy, hideCash, hideClosed, search, data]);
+
   const rows = useMemo(() => {
     const dir = sort.desc ? -1 : 1;
-    return [...rollupRows].sort((a, b) => {
+    return [...filteredRows].sort((a, b) => {
       if (sort.key === 'name') return a.label.localeCompare(b.label) * dir;
       const x = a[sort.key];
       const y = b[sort.key];
@@ -342,7 +411,47 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
       if (y == null) return -1;
       return (x.toNumber() - y.toNumber()) * dir;
     });
-  }, [rollupRows, sort]);
+  }, [filteredRows, sort]);
+
+  const buildCsv = () => {
+    if (!data) return '';
+    return buildAttributionCsv(
+      rows,
+      {
+        ...data.result.total,
+        averageCapital: data.result.averageCapital,
+        averageWeightPct: data.result.averageCapital.gt(0) ? HUNDRED : null,
+      },
+      ccy,
+    );
+  };
+
+  const handleExportCsv = async () => {
+    if (!data) return;
+    const csv = buildCsv();
+    const filename = `portfolio-insights-${data.input.start}-to-${data.input.end}.csv`;
+    try {
+      const outcome = await saveAttributionCsv(ctx, filename, csv);
+      ctx.api.toast.success(outcome === 'saved' ? `Saved ${filename}.` : 'CSV copied to clipboard.');
+    } catch (e) {
+      ctx.api.toast.error(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleCopyCsv = async () => {
+    if (!data) return;
+    const csv = buildCsv();
+    if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') {
+      ctx.api.toast.error('Clipboard copy is not available in this environment.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(csv);
+      ctx.api.toast.success('CSV copied to clipboard.');
+    } catch (e) {
+      ctx.api.toast.error(`Copy failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
 
   const selectionScope = useMemo(() => JSON.stringify([groupBy, reportKey]), [groupBy, reportKey]);
   const selectedLine = useMemo(
@@ -373,6 +482,8 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     : [];
   const gapLines = data ? data.result.lines.filter((l) => l.kind === 'asset' && l.gaps.length > 0) : [];
   const unreconciled = data ? data.result.lines.filter((l) => !l.reconciled) : [];
+  const isRefreshing = base.isFetching || report.isFetching;
+  const togglePeriod = prefs?.period && !prefs.period.startsWith('YEAR:') ? prefs.period : null;
 
   return (
     <Page>
@@ -382,10 +493,29 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
           <AnimatedToggleGroup
             aria-label="Period"
             items={PERIODS}
-            value={prefs?.period ?? null}
+            value={togglePeriod}
             onValueChange={(period) => savePrefs({ period })}
             size="sm"
           />
+          {years.length > 0 && (
+            <Select
+              value={prefs?.period.startsWith('YEAR:') ? prefs.period : ''}
+              onValueChange={(v) => {
+                if (isPeriod(v)) savePrefs({ period: v });
+              }}
+            >
+              <SelectTrigger className="w-[100px]" aria-label="Year">
+                <SelectValue placeholder="Year" />
+              </SelectTrigger>
+              <SelectContent>
+                {years.map((y) => (
+                  <SelectItem key={y} value={`YEAR:${y}`}>
+                    {y}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           {prefs?.period === 'CUSTOM' && (
             <DatePickerWithRange
               date={custom}
@@ -397,19 +527,11 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               }
             />
           )}
-          <Select value={effectiveAccountId} onValueChange={(accountId) => savePrefs({ accountId })}>
-            <SelectTrigger className="w-[220px]" aria-label="Account">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All accounts</SelectItem>
-              {base.data?.accounts.map((a) => (
-                <SelectItem key={a.id} value={a.id}>
-                  {a.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <AccountFilter
+            accounts={base.data?.accounts ?? []}
+            selectedIds={effectiveAccountIds}
+            onChange={(accountIds) => savePrefs({ accountIds })}
+          />
           <Select
             value={groupBy}
             onValueChange={(v) => {
@@ -429,6 +551,16 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               ))}
             </SelectContent>
           </Select>
+          <Button
+            size="sm"
+            variant="outline"
+            className="ml-auto"
+            aria-label="Refresh"
+            onClick={() => void queryClient.invalidateQueries({ queryKey: ['portfolio-insights'] })}
+          >
+            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            Refresh
+          </Button>
         </div>
 
         {!range && prefs && (
@@ -456,12 +588,13 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                   <ul className="list-disc pl-4">
                     {unreconciled.map((l) => (
                       <li key={l.key}>
-                        {nameOf(l)}: price + FX + income is off by {money.format(l.residual.toNumber())}
+                        {nameOf(l)}: price + FX + income is off by {isBalanceHidden ? MASK : money.format(l.residual.toNumber())}
                       </li>
                     ))}
                     {!data.result.total.reconciled && (
                       <li>
-                        Portfolio total is off from (end − start − external flows) by {money.format(data.result.total.residual.toNumber())}
+                        Portfolio total is off from (end − start − external flows) by{' '}
+                        {isBalanceHidden ? MASK : money.format(data.result.total.residual.toNumber())}
                       </li>
                     )}
                   </ul>
@@ -470,28 +603,35 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
             )}
             {gapLines.length > 0 && (
               <Alert variant="warning">
-                <details>
-                  <summary className="cursor-pointer">
-                    <span className="leading-none font-medium tracking-tight">
-                      Missing prices ({gapLines.length} {gapLines.length === 1 ? 'holding' : 'holdings'})
-                    </span>
-                  </summary>
-                  <AlertDescription className="mt-2">
-                    <ul className="space-y-2">
-                      {gapLines.map((l) => (
-                        <li key={l.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                          <span>
-                            {nameOf(l)}: {l.gaps.map((g) => `no price from ${g.from} to ${g.to} (${g.days} days)`).join('; ')}. The last
-                            known price was used for those days.
-                          </span>
-                          <Button size="sm" variant="outline" disabled={resync.isPending} onClick={() => resync.mutate(l.id)}>
-                            {resync.isPending && resync.variables === l.id ? 'Re-syncing…' : 'Re-sync prices'}
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  </AlertDescription>
-                </details>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <details className="min-w-0 flex-1">
+                    <summary className="cursor-pointer">
+                      <span className="leading-none font-medium tracking-tight">
+                        Missing prices ({gapLines.length} {gapLines.length === 1 ? 'holding' : 'holdings'})
+                      </span>
+                    </summary>
+                    <AlertDescription className="mt-2">
+                      <ul className="space-y-2">
+                        {gapLines.map((l) => (
+                          <li key={l.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span>
+                              {nameOf(l)}: {l.gaps.map((g) => `no price from ${g.from} to ${g.to} (${g.days} days)`).join('; ')}. The last
+                              known price was used for those days.
+                            </span>
+                            <Button size="sm" variant="outline" disabled={resync.isPending} onClick={() => resync.mutate([l.id])}>
+                              {resync.isPending && resync.variables?.length === 1 && resync.variables[0] === l.id
+                                ? 'Re-syncing…'
+                                : 'Re-sync prices'}
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    </AlertDescription>
+                  </details>
+                  <Button size="sm" variant="outline" disabled={resync.isPending} onClick={() => resync.mutate(gapLines.map((l) => l.id))}>
+                    {resync.isPending && (resync.variables?.length ?? 0) > 1 ? 'Re-syncing…' : 'Re-sync all'}
+                  </Button>
+                </div>
               </Alert>
             )}
             {notices.length > 0 && (
@@ -515,17 +655,16 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               signed={signed}
               start={data.input.start}
               end={data.input.end}
+              maskMoney={isBalanceHidden}
             />
 
-            {rows.length === 0 ? (
+            {rollupRows.length === 0 ? (
               <p className="text-muted-foreground text-sm">No holdings in this period.</p>
             ) : (
               <>
                 <Card>
                   <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
-                    <CardTitle className="text-base">
-                      {chartView === 'bars' ? 'Contribution by holding (%)' : 'Cumulative attribution'}
-                    </CardTitle>
+                    <CardTitle className="text-base">{chartView === 'bars' ? 'Contribution' : 'Cumulative attribution'}</CardTitle>
                     <AnimatedToggleGroup
                       aria-label="Chart view"
                       items={CHART_VIEWS}
@@ -536,21 +675,40 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                   </CardHeader>
                   <CardContent>
                     {chartView === 'cumulative' ? (
-                      <CumulativeChart daily={data.result.daily} baseCurrency={ccy} averageCapital={data.result.averageCapital} />
-                    ) : data.result.total.contributionPp !== null ? (
-                      <ContributionChart lines={data.result.lines} nameOf={nameOf} />
+                      <CumulativeChart
+                        daily={data.result.daily}
+                        baseCurrency={ccy}
+                        averageCapital={data.result.averageCapital}
+                        maskMoney={isBalanceHidden}
+                      />
                     ) : (
-                      <p className="text-muted-foreground text-sm">
-                        Contribution percentages are unavailable when average capital is zero or negative. Switch to Over time to view
-                        currency amounts.
-                      </p>
+                      <ContributionChart
+                        rows={rollupRows}
+                        baseCurrency={ccy}
+                        averageCapital={data.result.averageCapital}
+                        maskMoney={isBalanceHidden}
+                      />
                     )}
                   </CardContent>
                 </Card>
 
                 <Card>
-                  <CardHeader>
+                  <CardHeader className="space-y-3">
                     <CardTitle className="text-base">Holdings ({ccy})</CardTitle>
+                    <TableToolbar
+                      search={search}
+                      onSearchChange={setSearch}
+                      currency={activeCurrency}
+                      onCurrencyChange={setCurrencyFilter}
+                      currencies={currencies}
+                      hideCash={hideCash}
+                      onHideCashChange={setHideCash}
+                      hideClosed={hideClosed}
+                      onHideClosedChange={setHideClosed}
+                      showCashAndClosedToggles={groupBy === 'holding'}
+                      onExportCsv={() => void handleExportCsv()}
+                      onCopyCsv={() => void handleCopyCsv()}
+                    />
                   </CardHeader>
                   <CardContent className="overflow-x-auto p-0">
                     <TooltipProvider>
@@ -576,84 +734,93 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {rows.map((row) => {
-                            const foreign = row.currency !== '' && row.currency !== ccy;
-                            const move = foreign ? (fxMoveMap[row.currency] ?? null) : null;
-                            const labelIsCurrency = move !== null && row.label === row.currency;
-                            const fullName = row.kind === 'asset' ? data.fullNames[row.id] : undefined;
-                            const isHolding = groupBy === 'holding' && row.line != null;
-                            return (
-                              <TableRow key={row.key}>
-                                <TableCell className="bg-card sticky left-0 z-[1] font-medium whitespace-nowrap">
-                                  <div className="flex flex-col">
-                                    <span className="inline-flex items-center gap-1">
-                                      {isHolding ? (
-                                        <button
-                                          type="button"
-                                          className="cursor-pointer text-left hover:underline"
-                                          title={fullName}
-                                          onClick={() => setSelection({ key: row.key, scope: selectionScope })}
-                                        >
-                                          {row.label}
-                                        </button>
-                                      ) : labelIsCurrency ? (
-                                        <Tooltip>
-                                          <TooltipTrigger asChild>
-                                            <button type="button" className="cursor-help underline decoration-dotted underline-offset-4">
-                                              {row.label}
-                                            </button>
-                                          </TooltipTrigger>
-                                          <TooltipContent className="max-w-xs">{move}</TooltipContent>
-                                        </Tooltip>
-                                      ) : (
-                                        row.label
-                                      )}
-                                      {row.kind === 'asset' && row.closed && (
-                                        <Badge variant="secondary" className="ml-1">
-                                          Closed
-                                        </Badge>
-                                      )}
-                                      {!row.reconciled && (
-                                        <AlertTriangle
-                                          className="text-destructive h-4 w-4"
-                                          aria-label={`Does not reconcile (off by ${money.format(row.residual.toNumber())})`}
-                                        />
-                                      )}
-                                      {move && !labelIsCurrency ? (
-                                        <Tooltip>
-                                          <TooltipTrigger asChild>
-                                            <button
-                                              type="button"
-                                              className="text-muted-foreground ml-1 cursor-help text-xs underline decoration-dotted underline-offset-4"
-                                            >
-                                              {row.currency}
-                                            </button>
-                                          </TooltipTrigger>
-                                          <TooltipContent className="max-w-xs">{move}</TooltipContent>
-                                        </Tooltip>
-                                      ) : (
-                                        foreign &&
-                                        row.kind === 'asset' && <span className="text-muted-foreground ml-1 text-xs">{row.currency}</span>
-                                      )}
-                                    </span>
-                                    {fullName && (
-                                      <span className="text-muted-foreground max-w-[240px] truncate text-xs font-normal" title={fullName}>
-                                        {fullName}
+                          {rows.length === 0 ? (
+                            <TableRow>
+                              <TableCell colSpan={COLUMNS.length} className="text-muted-foreground py-6 text-center text-sm">
+                                No rows match the current filters.
+                              </TableCell>
+                            </TableRow>
+                          ) : (
+                            rows.map((row) => {
+                              const foreign = row.currency !== '' && row.currency !== ccy;
+                              const move = foreign ? (fxMoveMap[row.currency] ?? null) : null;
+                              const labelIsCurrency = move !== null && row.label === row.currency;
+                              const fullName = row.kind === 'asset' ? data.fullNames[row.id] : undefined;
+                              const isHolding = groupBy === 'holding' && row.line != null;
+                              return (
+                                <TableRow key={row.key}>
+                                  <TableCell className="bg-card sticky left-0 z-[1] font-medium whitespace-nowrap">
+                                    <div className="flex flex-col">
+                                      <span className="inline-flex items-center gap-1">
+                                        {isHolding ? (
+                                          <button
+                                            type="button"
+                                            className="cursor-pointer text-left hover:underline"
+                                            title={fullName}
+                                            onClick={() => setSelection({ key: row.key, scope: selectionScope })}
+                                          >
+                                            {row.label}
+                                          </button>
+                                        ) : labelIsCurrency ? (
+                                          <Tooltip>
+                                            <TooltipTrigger asChild>
+                                              <button type="button" className="cursor-help underline decoration-dotted underline-offset-4">
+                                                {row.label}
+                                              </button>
+                                            </TooltipTrigger>
+                                            <TooltipContent className="max-w-xs">{move}</TooltipContent>
+                                          </Tooltip>
+                                        ) : (
+                                          row.label
+                                        )}
+                                        {row.kind === 'asset' && row.closed && (
+                                          <Badge variant="secondary" className="ml-1">
+                                            Closed
+                                          </Badge>
+                                        )}
+                                        {!row.reconciled && (
+                                          <AlertTriangle
+                                            className="text-destructive h-4 w-4"
+                                            aria-label={`Does not reconcile (off by ${isBalanceHidden ? MASK : money.format(row.residual.toNumber())})`}
+                                          />
+                                        )}
+                                        {move && !labelIsCurrency ? (
+                                          <Tooltip>
+                                            <TooltipTrigger asChild>
+                                              <button
+                                                type="button"
+                                                className="text-muted-foreground ml-1 cursor-help text-xs underline decoration-dotted underline-offset-4"
+                                              >
+                                                {row.currency}
+                                              </button>
+                                            </TooltipTrigger>
+                                            <TooltipContent className="max-w-xs">{move}</TooltipContent>
+                                          </Tooltip>
+                                        ) : (
+                                          foreign &&
+                                          row.kind === 'asset' && <span className="text-muted-foreground ml-1 text-xs">{row.currency}</span>
+                                        )}
                                       </span>
-                                    )}
-                                  </div>
-                                </TableCell>
-                                <ValueCells
-                                  c={row}
-                                  money={amount}
-                                  signed={signedAmount}
-                                  notApplicable={{ price: row.kind === 'cash', income: row.kind === 'cash', fx: row.currency === ccy }}
-                                  averageWeightPct={row.averageWeightPct}
-                                  standaloneReturnPct={row.standaloneReturnPct}
-                                />
-                              </TableRow>
-                            );
-                          })}
+                                      {fullName && (
+                                        <span className="text-muted-foreground max-w-[240px] truncate text-xs font-normal" title={fullName}>
+                                          {fullName}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </TableCell>
+                                  <ValueCells
+                                    c={row}
+                                    money={amount}
+                                    signed={signedAmount}
+                                    notApplicable={{ price: row.kind === 'cash', income: row.kind === 'cash', fx: row.currency === ccy }}
+                                    averageWeightPct={row.averageWeightPct}
+                                    standaloneReturnPct={row.standaloneReturnPct}
+                                    maskMoney={isBalanceHidden}
+                                  />
+                                </TableRow>
+                              );
+                            })
+                          )}
                         </TableBody>
                         <TableFooter className="bg-muted">
                           <TableRow className="font-semibold">
@@ -664,6 +831,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                               signed={signedAmount}
                               averageWeightPct={data.result.averageCapital.gt(0) ? HUNDRED : null}
                               standaloneReturnPct={data.result.total.contributionPp}
+                              maskMoney={isBalanceHidden}
                             />
                           </TableRow>
                         </TableFooter>
@@ -685,8 +853,9 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               fxMove={selectedLine && selectedLine.currency !== ccy ? (fxMoveMap[selectedLine.currency] ?? null) : null}
               activities={data.input.activities}
               resyncPending={resync.isPending}
-              onResync={(assetId) => resync.mutate(assetId)}
+              onResync={(assetId) => resync.mutate([assetId])}
               onClose={() => setSelection(null)}
+              maskMoney={isBalanceHidden}
             />
           </>
         )}
@@ -708,6 +877,7 @@ function ValueCells({
   notApplicable = {},
   averageWeightPct,
   standaloneReturnPct,
+  maskMoney = false,
 }: {
   c: Components;
   money: Intl.NumberFormat;
@@ -715,7 +885,10 @@ function ValueCells({
   notApplicable?: NotApplicable;
   averageWeightPct: Decimal | null;
   standaloneReturnPct: Decimal | null;
+  maskMoney?: boolean;
 }) {
+  const moneyTone = (d: Decimal, colored: boolean) => (maskMoney ? '' : toneClass(d, colored));
+  const fmtVal = (d: Decimal, f: Intl.NumberFormat) => (maskMoney ? MASK : f.format(displayNum(d)));
   const cell = (d: Decimal, f: Intl.NumberFormat, opts: { colored?: boolean; pp?: Decimal | null; na?: boolean } = {}) => {
     const { colored = false, pp, na = false } = opts;
     if (na && displayNum(d) === 0 && (!pp || displayNum(pp) === 0)) {
@@ -727,8 +900,8 @@ function ValueCells({
       );
     }
     return (
-      <TableCell className={`text-right tabular-nums ${toneClass(d, colored)}`}>
-        {f.format(displayNum(d))}
+      <TableCell className={`text-right tabular-nums ${moneyTone(d, colored)}`}>
+        {fmtVal(d, f)}
         {pp !== undefined && <div className={`text-xs ${ppToneClass(pp)}`}>{fmtPct(pp?.toNumber(), '–')}</div>}
       </TableCell>
     );
@@ -736,21 +909,21 @@ function ValueCells({
   const incomeNa = Boolean(notApplicable.income) && displayNum(c.income) === 0 && (!c.incomePp || displayNum(c.incomePp) === 0);
   const incomeCell =
     !incomeNa && !c.feesAndTaxes.isZero() ? (
-      <TableCell className={`text-right tabular-nums ${toneClass(c.income, true)}`}>
+      <TableCell className={`text-right tabular-nums ${moneyTone(c.income, true)}`}>
         <Tooltip>
           <TooltipTrigger asChild>
             <button type="button" className="cursor-help text-right underline decoration-dotted underline-offset-4">
-              {signed.format(displayNum(c.income))}
+              {fmtVal(c.income, signed)}
             </button>
           </TooltipTrigger>
           <TooltipContent className="max-w-xs space-y-1">
             <div className="flex justify-between gap-4">
               <span>Gross income</span>
-              <span className="font-medium tabular-nums">{signed.format(displayNum(c.grossIncome))}</span>
+              <span className="font-medium tabular-nums">{fmtVal(c.grossIncome, signed)}</span>
             </div>
             <div className="flex justify-between gap-4">
               <span>Fees &amp; taxes</span>
-              <span className="font-medium tabular-nums">{signed.format(displayNum(c.feesAndTaxes))}</span>
+              <span className="font-medium tabular-nums">{fmtVal(c.feesAndTaxes, signed)}</span>
             </div>
           </TooltipContent>
         </Tooltip>
@@ -778,80 +951,5 @@ function ValueCells({
         {fmtPct(standaloneReturnPct?.toNumber(), '–')}
       </TableCell>
     </>
-  );
-}
-
-function ContributionChart({ lines, nameOf }: { lines: LineResult[]; nameOf: (l: LineResult) => string }) {
-  const data = [...lines]
-    .sort((a, b) => (b.contributionPp?.toNumber() ?? 0) - (a.contributionPp?.toNumber() ?? 0))
-    .map((l) => ({
-      name: nameOf(l),
-      price: l.pricePp?.toNumber() ?? 0,
-      fx: l.fxPp?.toNumber() ?? 0,
-      income: l.incomePp?.toNumber() ?? 0,
-    }));
-  // Bars stack positives and negatives separately, so the axis must span the largest of each.
-  const stackExtent = data.reduce(
-    (acc, d) => {
-      const parts = [d.price, d.fx, d.income];
-      return {
-        min: Math.min(
-          acc.min,
-          parts.filter((v) => v < 0).reduce((a, v) => a + v, 0),
-        ),
-        max: Math.max(
-          acc.max,
-          parts.filter((v) => v > 0).reduce((a, v) => a + v, 0),
-        ),
-      };
-    },
-    { min: 0, max: 0 },
-  );
-  const { domain, ticks, decimals } = niceAxis(stackExtent.min, stackExtent.max);
-  const half = 0.5 * 10 ** -decimals;
-  return (
-    <ChartContainer config={chartConfig} className="w-full" style={{ height: Math.max(160, data.length * CHART_ROW_HEIGHT + 60) }}>
-      <BarChart data={data} layout="vertical" stackOffset="sign" margin={{ left: 8, right: 16 }}>
-        <CartesianGrid horizontal={false} strokeDasharray="3 3" />
-        <XAxis
-          type="number"
-          domain={domain}
-          ticks={ticks}
-          tickFormatter={(v: number) => `${(Math.abs(v) < half ? 0 : v).toFixed(decimals)}%`}
-        />
-        <YAxis
-          type="category"
-          dataKey="name"
-          width={190}
-          tickLine={false}
-          axisLine={false}
-          // A plain <text> instead of recharts' default tick, which wraps long labels onto two lines.
-          tick={({ x, y, payload }: { x: number | string; y: number | string; payload: { value: string } }) => (
-            <text x={x} y={y} dy={4} textAnchor="end" fontSize={12} className="fill-muted-foreground">
-              <title>{payload.value}</title>
-              {payload.value.length > 20 ? `${payload.value.slice(0, 19)}…` : payload.value}
-            </text>
-          )}
-        />
-        <ReferenceLine x={0} stroke="var(--border)" />
-        <ChartTooltip
-          content={
-            <ChartTooltipContent
-              formatter={(v, name) => (
-                <div className="flex w-full justify-between gap-4">
-                  <span className="text-muted-foreground">{chartConfig[name as keyof typeof chartConfig]?.label ?? name}</span>
-                  <span className="font-mono tabular-nums">{clampZero(Number(v)).toFixed(2)}%</span>
-                </div>
-              )}
-            />
-          }
-        />
-        {/* Recharts sorts legend items alphabetically; keep the bar stack's reading order instead. */}
-        <ChartLegend itemSorter={legendSorter} content={<ChartLegendContent />} />
-        <Bar dataKey="price" stackId="c" fill="var(--color-price)" />
-        <Bar dataKey="fx" stackId="c" fill="var(--color-fx)" />
-        <Bar dataKey="income" stackId="c" fill="var(--color-income)" />
-      </BarChart>
-    </ChartContainer>
   );
 }
