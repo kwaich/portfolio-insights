@@ -8,8 +8,12 @@ const ChartSeriesContext = createContext<string[]>(['price', 'fx', 'income']);
 function collectSeriesKeys(children: ReactNode): string[] {
   const keys: string[] = [];
   Children.forEach(children, (child) => {
-    if (!isValidElement<{ dataKey?: unknown }>(child)) return;
-    if ((child.type === Bar || child.type === Area || child.type === Line) && typeof child.props.dataKey === 'string') {
+    if (!isValidElement<{ dataKey?: unknown; legendType?: unknown }>(child)) return;
+    if (
+      (child.type === Bar || child.type === Area || child.type === Line || child.type === Scatter) &&
+      child.props.legendType !== 'none' &&
+      typeof child.props.dataKey === 'string'
+    ) {
       keys.push(child.props.dataKey);
     }
   });
@@ -57,6 +61,7 @@ export function BarChart({
 
 export function ComposedChart({
   data,
+  layout,
   children,
 }: {
   data: Array<Record<string, unknown>>;
@@ -69,7 +74,7 @@ export function ComposedChart({
   return (
     <ChartDataContext.Provider value={data}>
       <ChartSeriesContext.Provider value={keys}>
-        <div data-testid="composed-chart" data-chart-data={JSON.stringify(data)}>
+        <div data-testid="composed-chart" data-chart-data={JSON.stringify(data)} data-layout={layout}>
           {children}
         </div>
       </ChartSeriesContext.Provider>
@@ -83,6 +88,7 @@ export function XAxis({
   tickFormatter,
   domain,
   ticks,
+  hide,
 }: {
   type?: string;
   dataKey?: string;
@@ -91,20 +97,31 @@ export function XAxis({
   tickLine?: boolean;
   axisLine?: boolean;
   minTickGap?: number;
+  hide?: boolean;
   tickFormatter?(v: string | number): string;
 }) {
   const data = useContext(ChartDataContext);
   if (!tickFormatter) return null;
   if (type === 'number') {
     return (
-      <span data-testid="x-axis-sample" data-domain={JSON.stringify(domain ?? null)} data-ticks={JSON.stringify(ticks ?? null)}>
+      <span
+        data-testid="x-axis-sample"
+        data-domain={JSON.stringify(domain ?? null)}
+        data-ticks={JSON.stringify(ticks ?? null)}
+        data-hide={hide ? 'true' : undefined}
+      >
         {tickFormatter(1.5)} {tickFormatter(-0.01)}
       </span>
     );
   }
   const sampleVal = data[0]?.[dataKey ?? 'date'] ?? '2026-01-01';
   return (
-    <span data-testid="x-axis-date-sample" data-domain={JSON.stringify(domain ?? null)} data-ticks={JSON.stringify(ticks ?? null)}>
+    <span
+      data-testid="x-axis-date-sample"
+      data-domain={JSON.stringify(domain ?? null)}
+      data-ticks={JSON.stringify(ticks ?? null)}
+      data-hide={hide ? 'true' : undefined}
+    >
       {tickFormatter(String(sampleVal))}
     </span>
   );
@@ -158,13 +175,20 @@ export function ChartTooltip({ content }: { content?: ReactNode }) {
   return <div data-testid="chart-tooltip">{content}</div>;
 }
 
-export function ChartTooltipContent({ formatter }: { formatter?: (value: unknown, name: string) => ReactNode }) {
+export function ChartTooltipContent({
+  formatter,
+}: {
+  formatter?: (value: unknown, name: string, item?: { payload?: Record<string, unknown> }, index?: number, payload?: unknown) => ReactNode;
+}) {
+  const data = useContext(ChartDataContext);
   if (!formatter) return null;
+  const firstRow = data[0] ?? {};
   return (
     <div data-testid="chart-tooltip-content">
-      {formatter(1.234, 'price')}
-      {formatter(-0.001, 'fx')}
-      {formatter(0.5, 'customKey')}
+      {formatter(1.234, 'price', { payload: firstRow }, 0, firstRow)}
+      {formatter(-0.001, 'fx', { payload: firstRow }, 1, firstRow)}
+      {formatter(0.25, 'income', { payload: firstRow }, 2, firstRow)}
+      {formatter(0.5, 'customKey', { payload: firstRow }, 3, firstRow)}
     </div>
   );
 }
@@ -216,4 +240,8 @@ export function Area({ dataKey }: { dataKey?: string; [key: string]: unknown }) 
 
 export function Line({ dataKey }: { dataKey?: string; [key: string]: unknown }) {
   return <span data-testid="chart-line" data-key={dataKey} />;
+}
+
+export function Scatter({ dataKey }: { dataKey?: string; [key: string]: unknown }) {
+  return <span data-testid="chart-scatter" data-key={dataKey} />;
 }
