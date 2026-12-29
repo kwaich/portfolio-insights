@@ -1,12 +1,15 @@
 import {
   Children,
+  cloneElement,
   createContext,
   isValidElement,
   useContext,
   useEffect,
+  useState,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
   type InputHTMLAttributes,
+  type MouseEventHandler,
   type ReactNode,
   type TableHTMLAttributes,
   type TdHTMLAttributes,
@@ -95,6 +98,39 @@ export function CardContent(props: DivProps) {
   return <div {...props} />;
 }
 
+export function Checkbox({
+  checked,
+  defaultChecked,
+  onCheckedChange,
+  onClick,
+  type = 'button',
+  ...props
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onChange'> & {
+  checked?: boolean | 'indeterminate';
+  defaultChecked?: boolean | 'indeterminate';
+  onCheckedChange?: (checked: boolean | 'indeterminate') => void;
+}) {
+  const [internalChecked, setInternalChecked] = useState<boolean | 'indeterminate'>(defaultChecked ?? false);
+  const isControlled = checked !== undefined;
+  const current = isControlled ? checked : internalChecked;
+  const ariaChecked = current === 'indeterminate' ? 'mixed' : Boolean(current);
+
+  return (
+    <button
+      {...props}
+      type={type}
+      role="checkbox"
+      aria-checked={ariaChecked}
+      onClick={(e) => {
+        onClick?.(e);
+        const next = current !== true;
+        if (!isControlled) setInternalChecked(next);
+        onCheckedChange?.(next);
+      }}
+    />
+  );
+}
+
 const toInputDate = (d?: Date) => {
   if (!d) return '';
   const y = d.getFullYear();
@@ -153,6 +189,82 @@ export function PageHeader({ heading, text }: { heading: string; text?: string }
 
 export function PageContent(props: DivProps) {
   return <div {...props} />;
+}
+
+const PopoverContext = createContext<{ open: boolean; setOpen: (open: boolean) => void }>({
+  open: false,
+  setOpen: () => {},
+});
+
+export function Popover({
+  open: controlledOpen,
+  defaultOpen = false,
+  onOpenChange,
+  children,
+}: {
+  open?: boolean;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  modal?: boolean;
+  children?: ReactNode;
+}) {
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : internalOpen;
+  const setOpen = (next: boolean) => {
+    if (!isControlled) setInternalOpen(next);
+    onOpenChange?.(next);
+  };
+  return <PopoverContext.Provider value={{ open, setOpen }}>{children}</PopoverContext.Provider>;
+}
+
+export function PopoverTrigger({
+  asChild,
+  children,
+  onClick,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { asChild?: boolean; children?: ReactNode }) {
+  const { open, setOpen } = useContext(PopoverContext);
+  if (asChild && isValidElement<{ onClick?: MouseEventHandler<HTMLElement>; 'aria-expanded'?: boolean }>(children)) {
+    return cloneElement(children, {
+      'aria-expanded': open,
+      onClick: (e) => {
+        children.props.onClick?.(e);
+        setOpen(!open);
+      },
+    });
+  }
+  return (
+    <button
+      {...props}
+      type="button"
+      aria-expanded={open}
+      onClick={(e) => {
+        onClick?.(e);
+        setOpen(!open);
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function PopoverContent({
+  align: _align,
+  side: _side,
+  sideOffset: _sideOffset,
+  alignOffset: _alignOffset,
+  children,
+  ...props
+}: DivProps & {
+  align?: 'start' | 'center' | 'end';
+  side?: 'top' | 'right' | 'bottom' | 'left';
+  sideOffset?: number;
+  alignOffset?: number;
+}) {
+  const { open } = useContext(PopoverContext);
+  if (!open) return null;
+  return <div {...props}>{children}</div>;
 }
 
 export function SelectTrigger({ children }: { children?: ReactNode; className?: string; 'aria-label'?: string }) {
