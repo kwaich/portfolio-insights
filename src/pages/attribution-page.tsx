@@ -5,6 +5,7 @@ import {
   AlertDescription,
   AlertTitle,
   AnimatedToggleGroup,
+  Badge,
   Button,
   Card,
   CardContent,
@@ -50,9 +51,13 @@ import { format, isValid, parseISO } from 'date-fns';
 import Decimal from 'decimal.js';
 import { AlertTriangle, ArrowDown, ArrowUp } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CumulativeChart } from '../components/attribution/cumulative-chart';
+import { HoldingDrawer } from '../components/attribution/holding-drawer';
+import { SummaryCard } from '../components/attribution/summary-card';
 import { attribute } from '../lib/attribution/attribute';
+import { buildRollup, isGroupBy, type GroupBy } from '../lib/attribution/rollup';
 import type { Components, LineResult } from '../lib/attribution/types';
-import { clampZero, displayNum, fmtPct, fxMoveLabel, niceAxis, ppToneClass, signClass, toneClass } from '../lib/format';
+import { buildFxMoveMap, clampZero, displayNum, fmtPct, fxMoveLabel, niceAxis, ppToneClass, toneClass } from '../lib/format';
 import { calendarDay, createFxRateFetcher, loadAttributionInput, loadBase, resyncPrices } from '../lib/load';
 import { isPeriod, periodRange, type Period } from '../lib/period';
 
@@ -61,6 +66,23 @@ export { fxMoveLabel, niceAxis };
 const PREFS_KEY = 'ui.prefs';
 const ALL = 'all';
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const HUNDRED = new Decimal(100);
+
+type ChartView = 'bars' | 'cumulative';
+const isChartView = (v: unknown): v is ChartView => v === 'bars' || v === 'cumulative';
+
+const CHART_VIEWS: { value: ChartView; label: string }[] = [
+  { value: 'bars', label: 'By holding' },
+  { value: 'cumulative', label: 'Over time' },
+];
+
+const GROUP_BY_OPTIONS: { value: GroupBy; label: string }[] = [
+  { value: 'holding', label: 'Holding' },
+  { value: 'currency', label: 'Currency' },
+  { value: 'account', label: 'Account' },
+  { value: 'accountGroup', label: 'Account group' },
+  { value: 'assetType', label: 'Asset type' },
+];
 
 function parseDay(s?: string): Date | undefined {
   if (!s || !ISO_DAY.test(s)) return undefined;
@@ -73,8 +95,10 @@ interface Prefs {
   accountId: string;
   from?: string;
   to?: string;
+  groupBy: GroupBy;
+  chartView: ChartView;
 }
-const DEFAULT_PREFS: Prefs = { period: 'YTD', accountId: ALL };
+const DEFAULT_PREFS: Prefs = { period: 'YTD', accountId: ALL, groupBy: 'holding', chartView: 'bars' };
 
 function parsePrefs(raw: string | null): { prefs: Prefs; warning?: string } {
   if (!raw) return { prefs: DEFAULT_PREFS };
@@ -88,7 +112,9 @@ function parsePrefs(raw: string | null): { prefs: Prefs; warning?: string } {
   const from = typeof obj.from === 'string' && parseDay(obj.from) ? obj.from : undefined;
   const rawTo = typeof obj.to === 'string' && parseDay(obj.to) ? obj.to : undefined;
   const to = from && rawTo && from > rawTo ? undefined : rawTo;
-  return { prefs: { period, accountId, from, to } };
+  const groupBy = isGroupBy(obj.groupBy) ? obj.groupBy : DEFAULT_PREFS.groupBy;
+  const chartView = isChartView(obj.chartView) ? obj.chartView : DEFAULT_PREFS.chartView;
+  return { prefs: { period, accountId, from, to, groupBy, chartView } };
 }
 
 const PERIODS: { value: Period; label: string }[] = [
@@ -100,7 +126,18 @@ const PERIODS: { value: Period; label: string }[] = [
   { value: 'CUSTOM', label: 'Custom' },
 ];
 
-type SortKey = 'name' | 'startValue' | 'endValue' | 'netFlows' | 'income' | 'priceEffect' | 'fxEffect' | 'gain' | 'contributionPp';
+type SortKey =
+  | 'name'
+  | 'startValue'
+  | 'endValue'
+  | 'netFlows'
+  | 'income'
+  | 'priceEffect'
+  | 'fxEffect'
+  | 'gain'
+  | 'contributionPp'
+  | 'averageWeightPct'
+  | 'standaloneReturnPct';
 const COLUMNS: { key: SortKey; label: string }[] = [
   { key: 'name', label: 'Holding' },
   { key: 'startValue', label: 'Start value' },
@@ -111,6 +148,8 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: 'fxEffect', label: 'FX effect' },
   { key: 'gain', label: 'Total gain' },
   { key: 'contributionPp', label: 'Contribution' },
+  { key: 'averageWeightPct', label: 'Avg weight' },
+  { key: 'standaloneReturnPct', label: 'Return' },
 ];
 
 const chartConfig = {
@@ -183,6 +222,7 @@ function usePrefs(ctx: AddonContext) {
 export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   const [prefs, updatePrefs] = usePrefs(ctx);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'contributionPp', desc: true });
+  const [selection, setSelection] = useState<{ key: string; scope: string } | null>(null);
 
   // Doesn't depend on the saved period or account, so it loads alongside them and survives period changes.
   const base = useQuery({ queryKey: ['portfolio-insights', 'base'], staleTime: 5 * 60_000, queryFn: () => loadBase(ctx.api) });
@@ -194,6 +234,8 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   const savePrefs = (patch: Partial<Prefs>) =>
     updatePrefs({ ...(effectiveAccountId !== savedAccountId ? { accountId: effectiveAccountId } : {}), ...patch });
   const accountId = prefs && effectiveAccountId !== ALL ? effectiveAccountId : undefined;
+  const groupBy: GroupBy = prefs?.groupBy ?? DEFAULT_PREFS.groupBy;
+  const chartView: ChartView = prefs?.chartView ?? DEFAULT_PREFS.chartView;
   const custom = { from: parseDay(prefs?.from), to: parseDay(prefs?.to) };
   const range = prefs ? periodRange(prefs.period, today, custom) : undefined;
 
@@ -269,13 +311,30 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   });
 
   const data = report.data;
+  const ccy = data?.result.baseCurrency ?? 'USD';
   const nameOf = useCallback((l: LineResult) => (l.kind === 'cash' ? `Cash ${l.id}` : (data?.names[l.id] ?? l.id)), [data]);
 
+  const fxMoveMap = useMemo(() => (data ? buildFxMoveMap(data.input.fxToBase, ccy, data.input.start, data.input.end) : {}), [data, ccy]);
+
+  const rollupRows = useMemo(
+    () =>
+      data
+        ? buildRollup({
+            groupBy,
+            input: data.input,
+            result: data.result,
+            accounts: base.data?.accounts ?? [],
+            assetMeta: base.data?.assetMeta ?? {},
+            nameOf,
+          })
+        : [],
+    [data, groupBy, base.data?.accounts, base.data?.assetMeta, nameOf],
+  );
+
   const rows = useMemo(() => {
-    if (!data) return [];
     const dir = sort.desc ? -1 : 1;
-    return [...data.result.lines].sort((a, b) => {
-      if (sort.key === 'name') return nameOf(a).localeCompare(nameOf(b)) * dir;
+    return [...rollupRows].sort((a, b) => {
+      if (sort.key === 'name') return a.label.localeCompare(b.label) * dir;
       const x = a[sort.key];
       const y = b[sort.key];
       if (x == null && y == null) return 0;
@@ -283,9 +342,16 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
       if (y == null) return -1;
       return (x.toNumber() - y.toNumber()) * dir;
     });
-  }, [data, nameOf, sort]);
+  }, [rollupRows, sort]);
 
-  const ccy = data?.result.baseCurrency ?? 'USD';
+  const selectionScope = useMemo(() => JSON.stringify([groupBy, reportKey]), [groupBy, reportKey]);
+  const selectedLine = useMemo(
+    () =>
+      groupBy === 'holding' && selection?.scope === selectionScope && data
+        ? (data.result.lines.find((l) => l.key === selection.key) ?? null)
+        : null,
+    [data, groupBy, selection, selectionScope],
+  );
   const money = useMemo(() => new Intl.NumberFormat(undefined, { style: 'currency', currency: ccy }), [ccy]);
   const signed = useMemo(() => new Intl.NumberFormat(undefined, { style: 'currency', currency: ccy, signDisplay: 'exceptZero' }), [ccy]);
   // The table states the currency once in its title, so its cells are plain numbers.
@@ -340,6 +406,25 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               {base.data?.accounts.map((a) => (
                 <SelectItem key={a.id} value={a.id}>
                   {a.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select
+            value={groupBy}
+            onValueChange={(v) => {
+              if (!isGroupBy(v)) return;
+              if (v !== 'holding') setSelection(null);
+              savePrefs({ groupBy: v });
+            }}
+          >
+            <SelectTrigger className="w-[160px]" aria-label="Group by">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {GROUP_BY_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -422,10 +507,11 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               </Alert>
             )}
 
-            <Summary
+            <SummaryCard
               total={data.result.total}
               averageCapital={data.result.averageCapital}
-              twr={data.twr}
+              hasForeignExposure={data.result.lines.some((l) => l.currency !== ccy)}
+              performance={data.performance}
               signed={signed}
               start={data.input.start}
               end={data.input.end}
@@ -435,16 +521,32 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               <p className="text-muted-foreground text-sm">No holdings in this period.</p>
             ) : (
               <>
-                {data.result.total.contributionPp !== null && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="text-base">Contribution by holding (%)</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <ContributionChart lines={rows} nameOf={nameOf} />
-                    </CardContent>
-                  </Card>
-                )}
+                <Card>
+                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+                    <CardTitle className="text-base">
+                      {chartView === 'bars' ? 'Contribution by holding (%)' : 'Cumulative attribution'}
+                    </CardTitle>
+                    <AnimatedToggleGroup
+                      aria-label="Chart view"
+                      items={CHART_VIEWS}
+                      value={chartView}
+                      onValueChange={(next) => savePrefs({ chartView: next })}
+                      size="sm"
+                    />
+                  </CardHeader>
+                  <CardContent>
+                    {chartView === 'cumulative' ? (
+                      <CumulativeChart daily={data.result.daily} baseCurrency={ccy} averageCapital={data.result.averageCapital} />
+                    ) : data.result.total.contributionPp !== null ? (
+                      <ContributionChart lines={data.result.lines} nameOf={nameOf} />
+                    ) : (
+                      <p className="text-muted-foreground text-sm">
+                        Contribution percentages are unavailable when average capital is zero or negative. Switch to Over time to view
+                        currency amounts.
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
 
                 <Card>
                   <CardHeader>
@@ -474,45 +576,80 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {rows.map((l) => {
-                            const foreign = l.currency !== ccy;
-                            const move = foreign
-                              ? fxMoveLabel(data.input.fxToBase, l.currency, ccy, data.input.start, data.input.end)
-                              : null;
+                          {rows.map((row) => {
+                            const foreign = row.currency !== '' && row.currency !== ccy;
+                            const move = foreign ? (fxMoveMap[row.currency] ?? null) : null;
+                            const labelIsCurrency = move !== null && row.label === row.currency;
+                            const fullName = row.kind === 'asset' ? data.fullNames[row.id] : undefined;
+                            const isHolding = groupBy === 'holding' && row.line != null;
                             return (
-                              <TableRow key={l.key}>
+                              <TableRow key={row.key}>
                                 <TableCell className="bg-card sticky left-0 z-[1] font-medium whitespace-nowrap">
-                                  <span className="inline-flex items-center gap-1">
-                                    {nameOf(l)}
-                                    {!l.reconciled && (
-                                      <AlertTriangle
-                                        className="text-destructive h-4 w-4"
-                                        aria-label={`Does not reconcile (off by ${money.format(l.residual.toNumber())})`}
-                                      />
-                                    )}
-                                  </span>
-                                  {move ? (
-                                    <Tooltip>
-                                      <TooltipTrigger asChild>
+                                  <div className="flex flex-col">
+                                    <span className="inline-flex items-center gap-1">
+                                      {isHolding ? (
                                         <button
                                           type="button"
-                                          className="text-muted-foreground ml-1 cursor-help text-xs underline decoration-dotted underline-offset-4"
+                                          className="cursor-pointer text-left hover:underline"
+                                          title={fullName}
+                                          onClick={() => setSelection({ key: row.key, scope: selectionScope })}
                                         >
-                                          {l.currency}
+                                          {row.label}
                                         </button>
-                                      </TooltipTrigger>
-                                      <TooltipContent className="max-w-xs">{move}</TooltipContent>
-                                    </Tooltip>
-                                  ) : (
-                                    foreign &&
-                                    l.kind === 'asset' && <span className="text-muted-foreground ml-1 text-xs">{l.currency}</span>
-                                  )}
+                                      ) : labelIsCurrency ? (
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <button type="button" className="cursor-help underline decoration-dotted underline-offset-4">
+                                              {row.label}
+                                            </button>
+                                          </TooltipTrigger>
+                                          <TooltipContent className="max-w-xs">{move}</TooltipContent>
+                                        </Tooltip>
+                                      ) : (
+                                        row.label
+                                      )}
+                                      {row.kind === 'asset' && row.closed && (
+                                        <Badge variant="secondary" className="ml-1">
+                                          Closed
+                                        </Badge>
+                                      )}
+                                      {!row.reconciled && (
+                                        <AlertTriangle
+                                          className="text-destructive h-4 w-4"
+                                          aria-label={`Does not reconcile (off by ${money.format(row.residual.toNumber())})`}
+                                        />
+                                      )}
+                                      {move && !labelIsCurrency ? (
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <button
+                                              type="button"
+                                              className="text-muted-foreground ml-1 cursor-help text-xs underline decoration-dotted underline-offset-4"
+                                            >
+                                              {row.currency}
+                                            </button>
+                                          </TooltipTrigger>
+                                          <TooltipContent className="max-w-xs">{move}</TooltipContent>
+                                        </Tooltip>
+                                      ) : (
+                                        foreign &&
+                                        row.kind === 'asset' && <span className="text-muted-foreground ml-1 text-xs">{row.currency}</span>
+                                      )}
+                                    </span>
+                                    {fullName && (
+                                      <span className="text-muted-foreground max-w-[240px] truncate text-xs font-normal" title={fullName}>
+                                        {fullName}
+                                      </span>
+                                    )}
+                                  </div>
                                 </TableCell>
                                 <ValueCells
-                                  c={l}
+                                  c={row}
                                   money={amount}
                                   signed={signedAmount}
-                                  notApplicable={{ price: l.kind === 'cash', income: l.kind === 'cash', fx: !foreign }}
+                                  notApplicable={{ price: row.kind === 'cash', income: row.kind === 'cash', fx: row.currency === ccy }}
+                                  averageWeightPct={row.averageWeightPct}
+                                  standaloneReturnPct={row.standaloneReturnPct}
                                 />
                               </TableRow>
                             );
@@ -521,7 +658,13 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                         <TableFooter className="bg-muted">
                           <TableRow className="font-semibold">
                             <TableCell className="bg-muted sticky left-0 z-[1]">Total</TableCell>
-                            <ValueCells c={data.result.total} money={amount} signed={signedAmount} />
+                            <ValueCells
+                              c={data.result.total}
+                              money={amount}
+                              signed={signedAmount}
+                              averageWeightPct={data.result.averageCapital.gt(0) ? HUNDRED : null}
+                              standaloneReturnPct={data.result.total.contributionPp}
+                            />
                           </TableRow>
                         </TableFooter>
                       </Table>
@@ -530,6 +673,21 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                 </Card>
               </>
             )}
+
+            <HoldingDrawer
+              line={selectedLine}
+              name={selectedLine ? nameOf(selectedLine) : ''}
+              fullName={selectedLine && selectedLine.kind === 'asset' ? data.fullNames[selectedLine.id] : undefined}
+              baseCurrency={ccy}
+              averageCapital={data.result.averageCapital}
+              start={data.input.start}
+              end={data.input.end}
+              fxMove={selectedLine && selectedLine.currency !== ccy ? (fxMoveMap[selectedLine.currency] ?? null) : null}
+              activities={data.input.activities}
+              resyncPending={resync.isPending}
+              onResync={(assetId) => resync.mutate(assetId)}
+              onClose={() => setSelection(null)}
+            />
           </>
         )}
       </PageContent>
@@ -548,11 +706,15 @@ function ValueCells({
   money,
   signed,
   notApplicable = {},
+  averageWeightPct,
+  standaloneReturnPct,
 }: {
   c: Components;
   money: Intl.NumberFormat;
   signed: Intl.NumberFormat;
   notApplicable?: NotApplicable;
+  averageWeightPct: Decimal | null;
+  standaloneReturnPct: Decimal | null;
 }) {
   const cell = (d: Decimal, f: Intl.NumberFormat, opts: { colored?: boolean; pp?: Decimal | null; na?: boolean } = {}) => {
     const { colored = false, pp, na = false } = opts;
@@ -571,96 +733,51 @@ function ValueCells({
       </TableCell>
     );
   };
+  const incomeNa = Boolean(notApplicable.income) && displayNum(c.income) === 0 && (!c.incomePp || displayNum(c.incomePp) === 0);
+  const incomeCell =
+    !incomeNa && !c.feesAndTaxes.isZero() ? (
+      <TableCell className={`text-right tabular-nums ${toneClass(c.income, true)}`}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button type="button" className="cursor-help text-right underline decoration-dotted underline-offset-4">
+              {signed.format(displayNum(c.income))}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-xs space-y-1">
+            <div className="flex justify-between gap-4">
+              <span>Gross income</span>
+              <span className="font-medium tabular-nums">{signed.format(displayNum(c.grossIncome))}</span>
+            </div>
+            <div className="flex justify-between gap-4">
+              <span>Fees &amp; taxes</span>
+              <span className="font-medium tabular-nums">{signed.format(displayNum(c.feesAndTaxes))}</span>
+            </div>
+          </TooltipContent>
+        </Tooltip>
+        <div className={`text-xs ${ppToneClass(c.incomePp)}`}>{fmtPct(c.incomePp?.toNumber(), '–')}</div>
+      </TableCell>
+    ) : (
+      cell(c.income, signed, { colored: true, pp: c.incomePp, na: notApplicable.income })
+    );
   return (
     <>
       {cell(c.startValue, money)}
       {cell(c.endValue, money)}
       {cell(c.netFlows, signed)}
-      {cell(c.income, signed, { colored: true, pp: c.incomePp, na: notApplicable.income })}
+      {incomeCell}
       {cell(c.priceEffect, signed, { colored: true, pp: c.pricePp, na: notApplicable.price })}
       {cell(c.fxEffect, signed, { colored: true, pp: c.fxPp, na: notApplicable.fx })}
       {cell(c.gain, signed, { colored: true })}
       <TableCell className={`text-right tabular-nums ${ppToneClass(c.contributionPp)}`}>
         {fmtPct(c.contributionPp?.toNumber(), '–')}
       </TableCell>
+      <TableCell className={`text-right tabular-nums ${averageWeightPct == null ? 'text-muted-foreground' : ''}`}>
+        {fmtPct(averageWeightPct?.toNumber(), '–')}
+      </TableCell>
+      <TableCell className={`text-right tabular-nums ${ppToneClass(standaloneReturnPct)}`}>
+        {fmtPct(standaloneReturnPct?.toNumber(), '–')}
+      </TableCell>
     </>
-  );
-}
-
-function Summary({
-  total,
-  averageCapital,
-  twr,
-  signed,
-  start,
-  end,
-}: {
-  total: Components;
-  averageCapital: Decimal;
-  twr: number | null;
-  signed: Intl.NumberFormat;
-  start: string;
-  end: string;
-}) {
-  return (
-    <Card>
-      <CardContent className="space-y-3 p-6">
-        <p className="text-lg">
-          {total.fxPp
-            ? `Currency moves contributed ${fmtPct(total.fxPp.toNumber())} this period.`
-            : averageCapital.lt(0)
-              ? 'Average portfolio value was negative during this period (for example, due to missing cash deposits), so contributions cannot be computed.'
-              : 'No capital was invested during this period, so contributions cannot be computed.'}
-        </p>
-        <ul aria-label="Return breakdown" className="flex flex-wrap gap-x-8 gap-y-2">
-          {[
-            { label: 'Price', amount: total.priceEffect, pp: total.pricePp },
-            { label: 'FX', amount: total.fxEffect, pp: total.fxPp },
-            { label: 'Income', amount: total.income, pp: total.incomePp },
-          ].map((part) => (
-            <li key={part.label} className="flex items-baseline gap-2 text-sm">
-              <span className="text-muted-foreground">{part.label}</span>
-              <span className={`font-medium tabular-nums ${toneClass(part.amount, true)}`}>{signed.format(displayNum(part.amount))}</span>
-              <span className={`text-xs tabular-nums ${ppToneClass(part.pp)}`}>{fmtPct(part.pp?.toNumber(), '–')}</span>
-            </li>
-          ))}
-        </ul>
-        <TooltipProvider>
-          <div className="text-muted-foreground flex flex-wrap gap-x-8 gap-y-2 text-sm">
-            <span>
-              {start} → {end}
-            </span>
-            <span>
-              Total gain{' '}
-              <span className={`text-foreground font-medium ${signClass(total.gain)}`}>{signed.format(displayNum(total.gain))}</span>
-            </span>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button type="button" className="cursor-help text-left underline decoration-dotted underline-offset-4">
-                  Simple return on average capital{' '}
-                  <span className="text-foreground font-medium">{fmtPct(total.contributionPp?.toNumber())}</span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-xs">
-                Total gain ÷ average daily portfolio value. Money added mid-period only counts for the days it was invested, so this is what
-                your money actually earned. Holdings&apos; contributions add up to it.
-              </TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button type="button" className="cursor-help text-left underline decoration-dotted underline-offset-4">
-                  Wealthfolio TWR <span className="text-foreground font-medium">{fmtPct(twr == null ? null : twr * 100)}</span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-xs">
-                Time-weighted return: daily returns compounded, so the timing and size of deposits and withdrawals have no effect. It
-                differs from simple return when money moved in or out during the period.
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        </TooltipProvider>
-      </CardContent>
-    </Card>
   );
 }
 

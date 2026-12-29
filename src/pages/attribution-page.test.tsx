@@ -91,7 +91,7 @@ function fakeResult(lines: LineResult[], total: Partial<Components> = {}): Attri
 
 const rowOf = (name: string) => within(screen.getByRole('table').querySelector('tbody')!).getByText(name).closest('tr')!;
 const cellsOf = (row: HTMLElement) => Array.from(row.querySelectorAll('td'));
-// td indexes: 0 Holding, 1 Start, 2 End, 3 Net flows, 4 Income, 5 Price effect, 6 FX effect, 7 Total gain, 8 Contribution
+// td indexes: 0 Holding, 1 Start, 2 End, 3 Net flows, 4 Income, 5 Price effect, 6 FX effect, 7 Total gain, 8 Contribution, 9 Avg weight, 10 Return
 // Summary amounts are base-currency formatted (whitespace normalised the way Testing Library normalises text).
 const sgd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'SGD', signDisplay: 'exceptZero' });
 const sgdText = (n: number) => sgd.format(n).replace(/\s+/g, ' ');
@@ -188,7 +188,7 @@ describe('AttributionPage', () => {
     resolveSettings(makeSettings({ baseCurrency: 'SGD' }));
 
     expect(await screen.findByText(/Currency moves contributed/)).toBeInTheDocument();
-    expect(screen.getByText('2025-12-31 → 2026-03-20')).toBeInTheDocument();
+    expect(screen.getByText('Close of 2025-12-31 → 2026-03-20')).toBeInTheDocument();
     expect(screen.getByText('+8.25%')).toBeInTheDocument(); // Wealthfolio TWR
 
     // Data notes lists the excluded HOLDINGS account.
@@ -368,7 +368,7 @@ describe('AttributionPage', () => {
     expect(api.quotes.getHistory).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('To date'), { target: { value: '2026-02-15' } });
-    expect(await screen.findByText('2025-12-31 → 2026-02-15')).toBeInTheDocument();
+    expect(await screen.findByText('Close of 2025-12-31 → 2026-02-15')).toBeInTheDocument();
 
     // Clearing a date updates prefs back to undefined.
     fireEvent.change(screen.getByLabelText('From date'), { target: { value: '' } });
@@ -615,7 +615,7 @@ describe('AttributionPage', () => {
 
     await user.click(screen.getByRole('radio', { name: '1M' }));
     resolveStorage(JSON.stringify({ period: '1Y', accountId: 'a1' }));
-    expect(await screen.findByText('2026-02-20 → 2026-03-20')).toBeInTheDocument();
+    expect(await screen.findByText('Close of 2026-02-20 → 2026-03-20')).toBeInTheDocument();
     slow.unmount();
 
     // Deleted account resets to 'all' and persists that reset on the next pref change.
@@ -635,7 +635,7 @@ describe('AttributionPage', () => {
       seedStandardPortfolio(deps);
       deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD', timezone: 'Asia/Singapore' }));
     });
-    expect(await screen.findByText('2025-12-31 → 2026-03-20')).toBeInTheDocument();
+    expect(await screen.findByText('Close of 2025-12-31 → 2026-03-20')).toBeInTheDocument();
 
     // 17:00Z is still 2026-03-20 in UTC, but 2026-03-21 01:00 in Asia/Singapore (UTC+8).
     vi.setSystemTime(new Date('2026-03-20T17:00:00Z'));
@@ -643,16 +643,16 @@ describe('AttributionPage', () => {
     try {
       Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
       fireEvent(document, new Event('visibilitychange'));
-      expect(screen.getByText('2025-12-31 → 2026-03-20')).toBeInTheDocument();
+      expect(screen.getByText('Close of 2025-12-31 → 2026-03-20')).toBeInTheDocument();
 
       Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
       fireEvent(document, new Event('visibilitychange'));
-      expect(await screen.findByText('2025-12-31 → 2026-03-21')).toBeInTheDocument();
+      expect(await screen.findByText('Close of 2025-12-31 → 2026-03-21')).toBeInTheDocument();
 
       // Advance across the next Asia/Singapore midnight and fire window focus.
       vi.setSystemTime(new Date('2026-03-21T17:00:00Z'));
       fireEvent(window, new Event('focus'));
-      expect(await screen.findByText('2025-12-31 → 2026-03-22')).toBeInTheDocument();
+      expect(await screen.findByText('Close of 2025-12-31 → 2026-03-22')).toBeInTheDocument();
     } finally {
       if (origVisibility) Object.defineProperty(document, 'visibilityState', origVisibility);
       else delete (document as { visibilityState?: string }).visibilityState;
@@ -790,7 +790,7 @@ describe('AttributionPage', () => {
     const tableText = screen.getByRole('table').textContent ?? '';
     expect(tableText).not.toContain('-0.00');
     expect(tableText).toContain('−0.01%');
-    expect(screen.getByText(/Currency moves contributed 0\.00% this period\./)).toBeInTheDocument();
+    expect(screen.getByText(/Total return was \+3\.00% this period\./)).toBeInTheDocument();
     const summaryGain = screen.getByText('Total gain', { selector: 'span' });
     expect(summaryGain.textContent).toMatch(/0\.00/);
     expect(summaryGain.textContent).not.toContain('-0.00');
@@ -807,14 +807,13 @@ describe('AttributionPage', () => {
     expect(simpleBtn).toHaveClass('text-left');
     expect(twrBtn).toHaveClass('text-left');
     const tooltips = screen.getAllByRole('tooltip');
-    expect(tooltips).toHaveLength(2);
-    expect(tooltips[0]).toHaveTextContent(/Total gain ÷ average daily portfolio value/);
-    expect(tooltips[1]).toHaveTextContent(/Time-weighted return/);
+    expect(tooltips.some((t) => /Total gain ÷ average daily portfolio value/.test(t.textContent ?? ''))).toBe(true);
+    expect(tooltips.some((t) => /Time-weighted return/.test(t.textContent ?? ''))).toBe(true);
   });
   describe('UI polish', () => {
     it('shows a Price / FX / Income breakdown strip in Summary, coloured by rounded display value, next to the FX headline', async () => {
       vi.mocked(attributeModule.attribute).mockReturnValueOnce(
-        fakeResult([fakeLine({ id: 'EQ', priceEffect: D(1280), pricePp: D('10.5') })], {
+        fakeResult([fakeLine({ id: 'EQ', currency: 'USD', priceEffect: D(1280), pricePp: D('10.5') })], {
           priceEffect: D(1280),
           pricePp: D('10.5'),
           fxEffect: D(-300),
@@ -934,9 +933,9 @@ describe('AttributionPage', () => {
       // 1.35 on 2025-12-31 → 1.3 on 2026-03-20 (units of base per 1 USD): −3.70%.
       expect(within(foreign).getByRole('tooltip')).toHaveTextContent('USD / SGD: 1.35 → 1.3 (−3.70%)');
 
-      // Base-currency holdings and cash get no badge or tooltip.
+      // Base-currency holdings and cash get no currency badge or FX tooltip.
       expect(within(rowOf('D05')).queryByRole('tooltip')).not.toBeInTheDocument();
-      expect(within(rowOf('D05')).queryByRole('button')).not.toBeInTheDocument();
+      expect(within(rowOf('D05')).queryByRole('button', { name: 'SGD' })).not.toBeInTheDocument();
       expect(within(screen.getByRole('table')).getAllByRole('tooltip')).toHaveLength(1);
     });
 
@@ -1076,6 +1075,203 @@ describe('AttributionPage', () => {
       renderPage(seedStandardPortfolio);
       await screen.findByTestId('x-axis-sample');
       expect(axis().domain).toEqual([0, 1]);
+    });
+  });
+
+  describe('analytics views and drilldown', () => {
+    it('merges LONG and Cash USD into one USD row when Group by is switched to Currency and persists groupBy', async () => {
+      const user = userEvent.setup();
+      const { api } = renderPage((deps) => {
+        seedStandardPortfolio(deps);
+        deps.api.activities.getAll.mockResolvedValue([
+          makeActivity({
+            accountId: 'a1',
+            date: new Date(2025, 11, 31),
+            activityType: 'DEPOSIT',
+            assetId: '$CASH-USD',
+            amount: '500',
+            currency: 'USD',
+            accountCurrency: 'SGD',
+          }),
+          makeActivity({
+            accountId: 'a1',
+            date: new Date(2025, 11, 31),
+            activityType: 'BUY',
+            assetId: 'LOCAL',
+            assetSymbol: 'D05',
+            assetName: 'DBS Group',
+            quantity: '100',
+            unitPrice: '40',
+            currency: 'SGD',
+          }),
+          makeActivity({
+            accountId: 'a1',
+            date: new Date(2025, 11, 31),
+            activityType: 'BUY',
+            assetId: 'LONG',
+            assetSymbol: '0P0001AF7U',
+            assetName: 'Global Equity Index Fund Class A',
+            quantity: '60',
+            unitPrice: '100',
+            currency: 'USD',
+            accountCurrency: 'SGD',
+            fxRate: '1',
+          }),
+        ]);
+      });
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      const tbody = () => within(screen.getByRole('table').querySelector('tbody')!);
+      expect(tbody().getByText('Global Equity Index Fund Class A')).toBeInTheDocument();
+      expect(tbody().getByText('Cash USD')).toBeInTheDocument();
+
+      await user.selectOptions(screen.getByLabelText('Group by'), 'currency');
+      await waitFor(() => {
+        expect(tbody().queryByText('Global Equity Index Fund Class A')).not.toBeInTheDocument();
+      });
+      expect(tbody().queryByText('Cash USD')).not.toBeInTheDocument();
+      expect(tbody().getByText('USD')).toBeInTheDocument();
+      expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"groupBy":"currency"'));
+
+      // Switching to Asset type produces mixed-currency group rows where FX is not marked N/A.
+      await user.selectOptions(screen.getByLabelText('Group by'), 'assetType');
+      const equityCells = cellsOf(rowOf('Equity'));
+      expect(within(equityCells[FX]).queryByText('Not applicable')).not.toBeInTheDocument();
+    });
+
+    it('switches chart view to Over time and renders CumulativeChart', async () => {
+      const user = userEvent.setup();
+      const { api } = renderPage(seedStandardPortfolio);
+
+      expect(await screen.findByTestId('bar-chart')).toBeInTheDocument();
+      expect(screen.queryByTestId('composed-chart')).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('radio', { name: 'Over time' }));
+      expect(await screen.findByTestId('composed-chart')).toBeInTheDocument();
+      expect(screen.queryByTestId('bar-chart')).not.toBeInTheDocument();
+      expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"chartView":"cumulative"'));
+    });
+
+    it('opens HoldingDrawer with full name, Income tooltip, and Closed badge on a holding row and closes via Escape', async () => {
+      const user = userEvent.setup();
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce(
+        fakeResult([
+          fakeLine({
+            id: 'LOCAL',
+            currency: 'SGD',
+            income: D(80),
+            grossIncome: D(100),
+            feesAndTaxes: D(-20),
+            incomePp: D(8),
+            gain: D(80),
+            contributionPp: D(8),
+            closed: true,
+          }),
+        ]),
+      );
+      renderPage(seedStandardPortfolio);
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      const localRow = rowOf('D05');
+      expect(within(localRow).getByText('Closed')).toBeInTheDocument();
+      expect(within(localRow).getByText('DBS Group')).toBeInTheDocument();
+
+      const incomeCell = cellsOf(localRow)[INCOME];
+      const incomeTooltip = within(incomeCell).getByRole('tooltip');
+      expect(incomeTooltip).toHaveTextContent('Gross income');
+      expect(incomeTooltip).toHaveTextContent('+100.00');
+      expect(incomeTooltip).toHaveTextContent('Fees & taxes');
+      expect(incomeTooltip).toHaveTextContent('-20.00');
+
+      await user.click(within(localRow).getByRole('button', { name: 'D05' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('D05')).toBeInTheDocument();
+      expect(within(dialog).getByText('DBS Group')).toBeInTheDocument();
+
+      await user.keyboard('{Escape}');
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+    });
+
+    it('displays – in Return and Avg weight for short or zero-average-capital holdings without inverting signs', async () => {
+      const user = userEvent.setup();
+      vi.mocked(attributeModule.attribute).mockReturnValueOnce({
+        ...fakeResult(
+          [
+            fakeLine({
+              id: 'SHORT',
+              currency: 'SGD',
+              startValue: D(-500),
+              endValue: D(-550),
+              priceEffect: D(-50),
+              gain: D(-50),
+              contributionPp: null,
+              pricePp: null,
+              fxPp: null,
+              incomePp: null,
+              averageCapital: D(-500),
+              averageWeightPct: null,
+              standaloneReturnPct: null,
+            }),
+            fakeLine({
+              id: 'LONG',
+              currency: 'SGD',
+              startValue: D(100),
+              endValue: D(110),
+              priceEffect: D(10),
+              gain: D(10),
+              contributionPp: null,
+              pricePp: null,
+              fxPp: null,
+              incomePp: null,
+              averageCapital: D(100),
+              averageWeightPct: D(20),
+              standaloneReturnPct: D(10),
+            }),
+          ],
+          {
+            startValue: D(-400),
+            endValue: D(-440),
+            priceEffect: D(-40),
+            gain: D(-40),
+            contributionPp: null,
+            pricePp: null,
+            fxPp: null,
+            incomePp: null,
+          },
+        ),
+        averageCapital: D(-400),
+      });
+
+      renderPage(seedStandardPortfolio);
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+
+      const shortCells = cellsOf(rowOf('SHORT'));
+      expect(shortCells[7]).toHaveTextContent('-50.00');
+      expect(shortCells[7]).toHaveClass('text-destructive');
+      expect(shortCells[9]).toHaveTextContent('–');
+      expect(shortCells[10]).toHaveTextContent('–');
+
+      const footerCells = Array.from(screen.getByRole('table').querySelectorAll('tfoot td'));
+      expect(footerCells[9]).toHaveTextContent('–');
+      expect(footerCells[10]).toHaveTextContent('–');
+
+      // Sorting by Avg weight / Return pins null rows to the bottom in both directions.
+      const bodyLabels = () =>
+        within(screen.getByRole('table').querySelector('tbody')!)
+          .getAllByRole('row')
+          .map((r) => r.querySelector('td')!.textContent);
+      await user.click(screen.getByRole('button', { name: 'Avg weight' }));
+      expect(bodyLabels()[0]).toContain('Global Equity Index Fund Class A');
+      expect(bodyLabels()[1]).toContain('SHORT');
+      await user.click(screen.getByRole('button', { name: 'Avg weight' }));
+      expect(bodyLabels()[0]).toContain('Global Equity Index Fund Class A');
+      expect(bodyLabels()[1]).toContain('SHORT');
+
+      await user.click(screen.getByRole('button', { name: 'Return' }));
+      expect(bodyLabels()[0]).toContain('Global Equity Index Fund Class A');
+      expect(bodyLabels()[1]).toContain('SHORT');
     });
   });
 });
