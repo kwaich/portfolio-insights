@@ -116,6 +116,10 @@ export function makeHostApi() {
     activities: {
       getAll: vi.fn<HostAPI['activities']['getAll']>().mockResolvedValue([]),
     },
+    snapshots: {
+      getAll: vi.fn<HostAPI['snapshots']['getAll']>().mockResolvedValue([]),
+      getByDate: vi.fn<HostAPI['snapshots']['getByDate']>().mockResolvedValue([]),
+    },
     assets: {
       getProfile: vi.fn<HostAPI['assets']['getProfile']>().mockImplementation(async (id) => makeAsset({ id })),
     },

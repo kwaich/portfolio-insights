@@ -1,4 +1,4 @@
-import type { ExchangeRateDateQuery, ExchangeRateDateResult, Quote, UnlistenFn } from '@wealthfolio/addon-sdk';
+import type { ExchangeRateDateQuery, ExchangeRateDateResult, Holding, Quote, SnapshotInfo, UnlistenFn } from '@wealthfolio/addon-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeActivity, makeAsset, makeHostApi, makeQuote, makeSettings } from '../test/factories';
 import { attribute } from './attribution/attribute';
@@ -1092,5 +1092,323 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     peakDate: null,
     troughDate: null,
     recoveryDate: null,
+  });
+});
+
+describe('loadAttributionInput snapshots', () => {
+  const snapInfo = (snapshotDate: string): SnapshotInfo => ({
+    id: `s-${snapshotDate}`,
+    snapshotDate,
+    source: 'MANUAL',
+    positionCount: 1,
+    cashCurrencyCount: 0,
+  });
+
+  const snapHolding = (overrides: Partial<Holding>): Holding =>
+    ({
+      id: 'h-1',
+      holdingType: 'security',
+      accountId: 'hold',
+      quantity: 1,
+      localCurrency: 'USD',
+      baseCurrency: 'SGD',
+      marketValue: { local: 100, base: 135 },
+      ...overrides,
+    }) as Holding;
+
+  it('never calls api.snapshots when includeHoldingsAccounts is false or omitted', async () => {
+    const { api, hostApi } = makeHostApi();
+    const txAccount = makeAccount({ id: 'tx', name: 'Broker', trackingMode: 'TRANSACTIONS' });
+    const holdAccount = makeAccount({ id: 'hold', name: 'Manual IRA', trackingMode: 'HOLDINGS' });
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [txAccount, holdAccount],
+      activities: [makeActivity({ accountId: 'tx', assetId: 'AAPL', date: new Date(2026, 0, 5), quantity: '1', currency: 'SGD' })],
+      multipliers: { AAPL: '1' },
+      assetMeta: {},
+      profileErrors: {},
+    };
+
+    const omitted = await loadAttributionInput(hostApi, base, { start: '2026-01-01', end: '2026-01-31' }, async () => []);
+    const disabled = await loadAttributionInput(
+      hostApi,
+      base,
+      { start: '2026-01-01', end: '2026-01-31', includeHoldingsAccounts: false },
+      async () => [],
+    );
+
+    expect(api.snapshots.getAll).not.toHaveBeenCalled();
+    expect(api.snapshots.getByDate).not.toHaveBeenCalled();
+    expect(omitted.excludedAccounts).toEqual(['Manual IRA']);
+    expect(omitted.approximateAccounts).toEqual([]);
+    expect(omitted.accountIds).toEqual(['tx']);
+    expect(disabled.excludedAccounts).toEqual(['Manual IRA']);
+    expect(disabled.approximateAccounts).toEqual([]);
+    expect(disabled.accountIds).toEqual(['tx']);
+  });
+
+  it('loads snapshots, profiles, names, quotes, and FX rates for snapshot-only foreign securities and foreign cash when includeHoldingsAccounts is true', async () => {
+    const { api, hostApi } = makeHostApi();
+    const txAccount = makeAccount({ id: 'tx', name: 'Broker', trackingMode: 'TRANSACTIONS' });
+    const holdAccount = makeAccount({ id: 'hold', name: 'Manual IRA', trackingMode: 'HOLDINGS' });
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [txAccount, holdAccount],
+      activities: [
+        makeActivity({
+          accountId: 'tx',
+          assetId: 'AAPL',
+          assetSymbol: 'AAPL',
+          assetName: 'Apple Inc.',
+          date: new Date(2026, 0, 5),
+          quantity: '1',
+          currency: 'SGD',
+        }),
+      ],
+      multipliers: { AAPL: '1' },
+      assetMeta: { AAPL: { instrumentType: 'EQUITY', kind: 'INVESTMENT' } },
+      profileErrors: { AAPL: 'existing tx error' },
+    };
+
+    api.snapshots.getAll.mockResolvedValue([
+      snapInfo('2025-11-01'),
+      snapInfo('2025-12-31'),
+      snapInfo('2025-12-31'), // duplicate date should be fetched once
+      snapInfo('2026-01-15'),
+      snapInfo('2026-02-01'), // after end, should be ignored
+    ]);
+
+    api.snapshots.getByDate.mockImplementation(async (_accountId, date) => {
+      if (date === '2025-11-01') {
+        return [
+          snapHolding({
+            id: 'h-fund',
+            holdingType: 'security',
+            quantity: 5,
+            localCurrency: 'EUR',
+            instrument: {
+              id: 'FUND_SNAP',
+              symbol: '0P0001AF7U',
+              name: 'Global Bond Fund',
+              currency: 'EUR',
+              quoteMode: 'MARKET',
+            },
+          }),
+        ];
+      }
+      if (date === '2025-12-31') {
+        return [
+          snapHolding({
+            id: 'h-fund',
+            holdingType: 'security',
+            quantity: 10,
+            localCurrency: 'EUR',
+            instrument: {
+              id: 'FUND_SNAP',
+              symbol: '0P0001AF7U',
+              name: 'Global Bond Fund',
+              currency: 'EUR',
+              quoteMode: 'MARKET',
+            },
+          }),
+          snapHolding({
+            id: 'NO_INST',
+            holdingType: 'security',
+            quantity: 2,
+            localCurrency: 'GBP',
+            instrument: null,
+          }),
+          snapHolding({
+            id: 'h-opt',
+            holdingType: 'security',
+            quantity: 1,
+            localCurrency: 'USD',
+            instrument: {
+              id: 'OPT_SNAP',
+              symbol: 'OPT_SNAP',
+              name: 'Call Option',
+              currency: 'USD',
+              quoteMode: 'MARKET',
+            },
+          }),
+          snapHolding({
+            id: 'cash-jpy',
+            holdingType: 'cash',
+            quantity: 50000,
+            localCurrency: 'JPY',
+          }),
+          snapHolding({
+            id: 'alt-house',
+            holdingType: 'AlternativeAsset',
+            quantity: 1,
+            localCurrency: 'SGD',
+          }),
+        ];
+      }
+      if (date === '2026-01-15') {
+        return [
+          snapHolding({
+            id: 'h-fund',
+            holdingType: 'security',
+            quantity: 12,
+            localCurrency: 'EUR',
+            instrument: {
+              id: 'FUND_SNAP',
+              symbol: '0P0001AF7U',
+              name: 'Global Bond Fund',
+              currency: 'EUR',
+              quoteMode: 'MARKET',
+            },
+          }),
+          snapHolding({
+            id: 'h-opt',
+            holdingType: 'security',
+            quantity: 1,
+            localCurrency: 'USD',
+            instrument: {
+              id: 'OPT_SNAP',
+              symbol: 'OPT_SNAP',
+              name: 'Call Option',
+              currency: 'USD',
+              quoteMode: 'MARKET',
+            },
+          }),
+          snapHolding({
+            id: 'cash-jpy',
+            holdingType: 'cash',
+            quantity: 40000,
+            localCurrency: 'JPY',
+          }),
+        ];
+      }
+      return [];
+    });
+
+    api.assets.getProfile.mockImplementation(async (id) => {
+      if (id === 'FUND_SNAP') return makeAsset({ id, instrumentType: 'MUTUAL_FUND', kind: 'INVESTMENT' });
+      if (id === 'OPT_SNAP') {
+        return makeAsset({ id, instrumentType: 'OPTION', kind: 'INVESTMENT', metadata: { option: { multiplier: 100 } } });
+      }
+      if (id === 'NO_INST') throw new Error('missing profile');
+      return makeAsset({ id });
+    });
+
+    const fxRequested: string[] = [];
+    const getFxRates = vi.fn(async (from: string, _to: string, dates: string[]) => {
+      fxRequested.push(from);
+      return dates.map((date) => ({ date, rate: 1.5, error: null }));
+    });
+    const getHistory = vi.fn(async (id: string): Promise<Quote[]> => [
+      makeQuote({ assetId: id, timestamp: '2026-01-15T00:00:00Z', close: 20, currency: 'EUR' }),
+    ]);
+
+    const loaded = await loadAttributionInput(
+      hostApi,
+      base,
+      { start: '2026-01-01', end: '2026-01-31', includeHoldingsAccounts: true },
+      getHistory,
+      getFxRates,
+    );
+
+    expect(api.snapshots.getAll).toHaveBeenCalledTimes(1);
+    expect(api.snapshots.getAll).toHaveBeenCalledWith('hold', undefined, '2026-01-31');
+    expect(api.snapshots.getByDate).toHaveBeenCalledTimes(2);
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2025-12-31');
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2026-01-15');
+
+    expect(loaded.accountIds).toEqual(['tx', 'hold']);
+    expect(loaded.approximateAccounts).toEqual(['Manual IRA']);
+    expect(loaded.excludedAccounts).toEqual([]);
+
+    // Morningstar ID uses name; normal symbol keeps fullName separately; missing instrument falls back to h.id.
+    expect(loaded.names).toEqual({
+      AAPL: 'AAPL',
+      FUND_SNAP: 'Global Bond Fund',
+      NO_INST: 'NO_INST',
+      OPT_SNAP: 'OPT_SNAP',
+    });
+    expect(loaded.fullNames).toEqual({
+      AAPL: 'Apple Inc.',
+      OPT_SNAP: 'Call Option',
+    });
+
+    // Profiles fetched for snapshot-only assets without mutating base.
+    expect(api.assets.getProfile).toHaveBeenCalledWith('FUND_SNAP');
+    expect(api.assets.getProfile).toHaveBeenCalledWith('OPT_SNAP');
+    expect(api.assets.getProfile).toHaveBeenCalledWith('NO_INST');
+    expect(api.assets.getProfile).not.toHaveBeenCalledWith('AAPL');
+    expect(loaded.input.multipliers).toEqual({ AAPL: '1', FUND_SNAP: '1', OPT_SNAP: '100' });
+    expect(loaded.assetMeta).toEqual({
+      AAPL: { instrumentType: 'EQUITY', kind: 'INVESTMENT' },
+      FUND_SNAP: { instrumentType: 'MUTUAL_FUND', kind: 'INVESTMENT' },
+      OPT_SNAP: { instrumentType: 'OPTION', kind: 'INVESTMENT' },
+    });
+    expect(base.multipliers).toEqual({ AAPL: '1' });
+    expect(base.assetMeta).toEqual({ AAPL: { instrumentType: 'EQUITY', kind: 'INVESTMENT' } });
+    expect(base.profileErrors).toEqual({ AAPL: 'existing tx error' });
+
+    // Snapshot-only securities get quote histories and all snapshot currencies (including cash) get FX rates.
+    expect(getHistory.mock.calls.map(([id]) => id).sort()).toEqual(['AAPL', 'FUND_SNAP', 'NO_INST', 'OPT_SNAP']);
+    expect(fxRequested.sort()).toEqual(['EUR', 'GBP', 'JPY', 'USD']);
+    expect(api.performance.calculateSummary).toHaveBeenCalledWith({
+      itemType: 'account',
+      itemId: 'portfolio-insights:scope',
+      startDate: '2026-01-01',
+      endDate: '2026-01-31',
+      filter: { type: 'accounts', accountIds: ['tx', 'hold'] },
+    });
+    expect(loaded.warnings).toContain(
+      'Account "Manual IRA" uses periodic snapshots; quantity changes between snapshots are treated as flows at close price (income and intra-period trades are approximate).',
+    );
+    expect(loaded.warnings).toContain('Asset profile for NO_INST unavailable (Error: missing profile); valued at 1 unit per contract');
+    expect(loaded.warnings).toContain('existing tx error');
+
+    // When start is null, all snapshots <= end are fetched and start is derived from the earliest snapshot date.
+    api.snapshots.getByDate.mockClear();
+    const inception = await loadAttributionInput(
+      hostApi,
+      { ...base, activities: [] },
+      { accountId: 'hold', start: null, end: '2026-01-31', includeHoldingsAccounts: true },
+      getHistory,
+      getFxRates,
+    );
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2025-11-01');
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2025-12-31');
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2026-01-15');
+    expect(api.snapshots.getByDate).not.toHaveBeenCalledWith('hold', '2026-02-01');
+    expect(inception.input.start).toBe('2025-10-31');
+  });
+
+  it('excludes HOLDINGS account with zero snapshots even when includeHoldingsAccounts is true and records warning', async () => {
+    const { api, hostApi } = makeHostApi();
+    const emptyHold = makeAccount({ id: 'hold-empty', name: 'Empty IRA', trackingMode: 'HOLDINGS' });
+    const futureHold = makeAccount({ id: 'hold-future', name: 'Future IRA', trackingMode: 'HOLDINGS' });
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [emptyHold, futureHold],
+      activities: [],
+      multipliers: {},
+      assetMeta: {},
+      profileErrors: {},
+    };
+
+    api.snapshots.getAll.mockImplementation(async (accountId) => (accountId === 'hold-future' ? [snapInfo('2026-02-15')] : []));
+
+    const loaded = await loadAttributionInput(
+      hostApi,
+      base,
+      { start: '2026-01-01', end: '2026-01-31', includeHoldingsAccounts: true },
+      async () => [],
+    );
+
+    expect(api.snapshots.getByDate).not.toHaveBeenCalled();
+    expect(loaded.excludedAccounts).toEqual(['Empty IRA', 'Future IRA']);
+    expect(loaded.approximateAccounts).toEqual([]);
+    expect(loaded.accountIds).toEqual([]);
+    expect(loaded.twr).toBeNull();
+    expect(loaded.warnings).toEqual([
+      'Account "Empty IRA" has no snapshots on or before 2026-01-31 and is excluded.',
+      'Account "Future IRA" has no snapshots on or before 2026-01-31 and is excluded.',
+    ]);
   });
 });

@@ -60,6 +60,11 @@
       "purpose": "Read option contract multipliers so option positions are valued per contract"
     },
     {
+      "category": "snapshots",
+      "functions": ["getAll", "getByDate"],
+      "purpose": "Read periodic holdings snapshots so holdings-mode accounts can be included in approximate attribution"
+    },
+    {
       "category": "quotes",
       "functions": ["getHistory"],
       "purpose": "Daily local-currency prices per holding"

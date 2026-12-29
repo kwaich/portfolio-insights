@@ -1,8 +1,9 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { Asset, ExchangeRateDateQuery, HostAPI, Quote, UnlistenFn } from '@wealthfolio/addon-sdk';
+import type { Asset, ExchangeRateDateQuery, Holding, HostAPI, Quote, UnlistenFn } from '@wealthfolio/addon-sdk';
 import { format } from 'date-fns';
 import { activeAssetIds, settlesInAccountCurrency } from './attribution/attribute';
 import { addDays, daysBetween } from './attribution/series';
+import { synthesizeSnapshotActivities, type SnapshotPosition, type SnapshotRecord } from './attribution/snapshots';
 import type { AttributionInput, EngineActivity, PricePoint } from './attribution/types';
 
 const FX_CHUNK = 500;
@@ -195,8 +196,10 @@ export function createFxRateFetcher(api: HostAPI, queryClient: QueryClient): FxR
 
 interface LoadedInput {
   input: AttributionInput;
-  /** HOLDINGS-mode accounts have no trade history, so they are left out. */
+  /** HOLDINGS-mode accounts left out (all when disabled, or those with no snapshots on or before end). */
   excludedAccounts: string[];
+  /** HOLDINGS-mode accounts included via periodic snapshots. */
+  approximateAccounts: string[];
   /** Accounts the report covers. */
   accountIds: string[];
   warnings: string[];
@@ -204,6 +207,8 @@ interface LoadedInput {
   names: Record<string, string>;
   /** Full asset name when non-empty and different from `names[assetId]`. */
   fullNames: Record<string, string>;
+  /** Asset metadata merged with any snapshot-only assets fetched during this load. */
+  assetMeta: Record<string, AssetMeta>;
   /** Wealthfolio's performance summary over the same accounts and dates. */
   performance: PerformanceMetricsSummary | null;
   /** Wealthfolio's TWR over the same accounts and dates. */
@@ -248,28 +253,69 @@ function contractMultiplier(asset: Asset): string {
   return explicit != null && n > 0 ? String(explicit) : isOption ? '100' : '1';
 }
 
+function recordAssetName(
+  names: Record<string, string>,
+  fullNames: Record<string, string>,
+  assetId: string,
+  rawSymbol: string,
+  rawName?: string | null,
+) {
+  // Funds often have a Morningstar id (e.g. 0P0001AF7U) as their symbol; their name reads better.
+  const symbol = MORNINGSTAR_ID.test(rawSymbol) ? '' : rawSymbol;
+  names[assetId] = symbol || rawName || rawSymbol || assetId;
+  if (rawName && rawName !== names[assetId]) fullNames[assetId] = rawName;
+}
+
+function selectSnapshotDates(dates: string[], start: string | null, end: string): string[] {
+  const filtered = [...new Set(dates.filter((d) => d <= end))].sort();
+  if (start === null) return filtered;
+  const beforeOrAt = filtered.filter((d) => d <= start);
+  const opening = beforeOrAt[beforeOrAt.length - 1];
+  const after = filtered.filter((d) => d > start);
+  return opening ? [opening, ...after] : after;
+}
+
+function mapHoldingToPosition(h: Holding): SnapshotPosition | null {
+  if (h.holdingType === 'security') {
+    return {
+      kind: 'security',
+      assetId: h.instrument?.id ?? h.id,
+      currency: h.localCurrency,
+      quantity: String(h.quantity),
+    };
+  }
+  if (h.holdingType === 'cash') {
+    return {
+      kind: 'cash',
+      currency: h.localCurrency,
+      quantity: String(h.quantity),
+    };
+  }
+  return null;
+}
+
 /** `start: null` means since inception (the day before the first activity). */
 export async function loadAttributionInput(
   api: HostAPI,
   base: BaseData,
-  opts: { accountId?: string; accountIds?: string[]; start: string | null; end: string },
+  opts: { accountId?: string; accountIds?: string[]; start: string | null; end: string; includeHoldingsAccounts?: boolean },
   getHistory: (assetId: string) => Promise<Quote[]>,
   getFxRates?: FxRateFetcher,
 ): Promise<LoadedInput> {
   const { settings, accounts } = base;
+  const includeHoldingsAccounts = opts.includeHoldingsAccounts ?? false;
   const selectedIds =
     opts.accountIds && opts.accountIds.length > 0 ? new Set(opts.accountIds) : opts.accountId ? new Set([opts.accountId]) : null;
   const inScope = (id: string) => !selectedIds || selectedIds.has(id);
   const rawActivities = selectedIds ? base.activities.filter((a) => selectedIds.has(a.accountId)) : base.activities;
   const baseCurrency = settings.baseCurrency;
-  const excluded = accounts.filter((a) => a.trackingMode === 'HOLDINGS' && inScope(a.id));
-  const excludedIds = new Set(excluded.map((a) => a.id));
+  const holdingsAccounts = accounts.filter((a) => a.trackingMode === 'HOLDINGS' && inScope(a.id));
+  const holdingsIds = new Set(holdingsAccounts.map((a) => a.id));
   const accountById = new Map(accounts.map((a) => [a.id, a]));
-  const accountIds = accounts.filter((a) => inScope(a.id) && !excludedIds.has(a.id)).map((a) => a.id);
 
   const toDay = makeDayFormatter(settings.timezone, (msg) => api.logger.warn(msg));
   const activities: EngineActivity[] = rawActivities
-    .filter((a) => !excludedIds.has(a.accountId) && (a.status == null || a.status === 'POSTED'))
+    .filter((a) => !holdingsIds.has(a.accountId) && (a.status == null || a.status === 'POSTED'))
     .map((a) => {
       const flowMeta = a.metadata?.flow as { is_external?: unknown } | undefined;
       const isExternal = typeof flowMeta?.is_external === 'boolean' ? flowMeta.is_external : undefined;
@@ -300,11 +346,95 @@ export async function loadAttributionInput(
   const fullNames: Record<string, string> = {};
   for (const a of rawActivities) {
     if (isCashAsset(a.assetId)) continue;
-    // Funds often have a Morningstar id (e.g. 0P0001AF7U) as their symbol; their name reads better.
-    const symbol = MORNINGSTAR_ID.test(a.assetSymbol) ? '' : a.assetSymbol;
-    names[a.assetId] = symbol || a.assetName || a.assetSymbol || a.assetId;
-    if (a.assetName && a.assetName !== names[a.assetId]) fullNames[a.assetId] = a.assetName;
+    recordAssetName(names, fullNames, a.assetId, a.assetSymbol, a.assetName);
   }
+
+  const warnings = new Set<string>();
+  const excludedAccounts: string[] = [];
+  const approximateAccounts: string[] = [];
+  const includedHoldingsIds = new Set<string>();
+  let multipliers = base.multipliers;
+  let assetMeta = base.assetMeta;
+  let profileErrors = base.profileErrors;
+
+  if (includeHoldingsAccounts && holdingsAccounts.length > 0) {
+    const infosByAccount = await mapLimit(holdingsAccounts, IPC_CONCURRENCY, (account) =>
+      api.snapshots.getAll(account.id, undefined, opts.end),
+    );
+    const fetchPairs: Array<{ accountId: string; date: string }> = [];
+    holdingsAccounts.forEach((account, i) => {
+      const dates = selectSnapshotDates(
+        infosByAccount[i].map((info) => info.snapshotDate),
+        opts.start,
+        opts.end,
+      );
+      for (const date of dates) fetchPairs.push({ accountId: account.id, date });
+    });
+    const holdingsByPair = await mapLimit(fetchPairs, IPC_CONCURRENCY, ({ accountId, date }) => api.snapshots.getByDate(accountId, date));
+    const recordsByAccount = new Map<string, SnapshotRecord[]>();
+    const holdingsByAccount = new Map<string, Holding[]>();
+    fetchPairs.forEach(({ accountId, date }, i) => {
+      const holdings = holdingsByPair[i];
+      const positions = holdings.flatMap((h) => {
+        const p = mapHoldingToPosition(h);
+        return p ? [p] : [];
+      });
+      const records = recordsByAccount.get(accountId) ?? [];
+      records.push({ date, positions });
+      recordsByAccount.set(accountId, records);
+      const rawHoldings = holdingsByAccount.get(accountId) ?? [];
+      rawHoldings.push(...holdings);
+      holdingsByAccount.set(accountId, rawHoldings);
+    });
+
+    const snapshotAssetIds = new Set<string>();
+    for (const account of holdingsAccounts) {
+      const syn = synthesizeSnapshotActivities(account.id, account.name, recordsByAccount.get(account.id) ?? [], opts.start, opts.end);
+      if (syn.warning) warnings.add(syn.warning);
+      if (!syn.included) {
+        excludedAccounts.push(account.name);
+        continue;
+      }
+      includedHoldingsIds.add(account.id);
+      approximateAccounts.push(account.name);
+      activities.push(...syn.activities);
+      for (const h of holdingsByAccount.get(account.id) ?? []) {
+        if (h.holdingType !== 'security') continue;
+        const assetId = (h.instrument?.id ?? h.id).trim();
+        if (!assetId) continue;
+        if (!hasOwn(names, assetId)) {
+          recordAssetName(names, fullNames, assetId, h.instrument?.symbol ?? '', h.instrument?.name);
+        }
+        snapshotAssetIds.add(assetId);
+      }
+    }
+
+    const snapshotOnlyIds = [...snapshotAssetIds].filter((id) => !hasOwn(base.multipliers, id));
+    if (snapshotOnlyIds.length > 0) {
+      const nextMultipliers = { ...base.multipliers };
+      const nextAssetMeta = { ...base.assetMeta };
+      const nextProfileErrors = { ...base.profileErrors };
+      await mapLimit(snapshotOnlyIds, IPC_CONCURRENCY, (id) =>
+        api.assets.getProfile(id).then(
+          (asset) => {
+            nextMultipliers[id] = contractMultiplier(asset);
+            nextAssetMeta[id] = { instrumentType: asset.instrumentType ?? null, kind: asset.kind ?? null };
+            delete nextProfileErrors[id];
+          },
+          (e) => {
+            nextProfileErrors[id] = `Asset profile for ${id} unavailable (${e}); valued at 1 unit per contract`;
+          },
+        ),
+      );
+      multipliers = nextMultipliers;
+      assetMeta = nextAssetMeta;
+      profileErrors = nextProfileErrors;
+    }
+  } else {
+    excludedAccounts.push(...holdingsAccounts.map((a) => a.name));
+  }
+
+  const accountIds = accounts.filter((a) => inScope(a.id) && (!holdingsIds.has(a.id) || includedHoldingsIds.has(a.id))).map((a) => a.id);
 
   const firstDay = activities.reduce((m, a) => (a.date < m ? a.date : m), opts.end);
   const start = opts.start ?? addDays(firstDay, -1);
@@ -312,10 +442,9 @@ export async function loadAttributionInput(
   // Started now so it overlaps the quote and FX requests; loadPerformance never rejects.
   const performancePromise = loadPerformance(api, accountIds, start, opts.end);
 
-  const assetIds = activeAssetIds(activities, start, opts.end, base.multipliers);
+  const assetIds = activeAssetIds(activities, start, opts.end, multipliers);
   const days = daysBetween(start, opts.end);
-  const warnings = new Set<string>();
-  for (const id of assetIds) if (base.profileErrors[id]) warnings.add(base.profileErrors[id]);
+  for (const id of assetIds) if (profileErrors[id]) warnings.add(profileErrors[id]);
   const fxToBase: Record<string, PricePoint[]> = {};
   const fetchRates = async (currencies: Set<string>) => {
     currencies.delete(baseCurrency);
@@ -367,12 +496,14 @@ export async function loadAttributionInput(
 
   const performance = await performancePromise;
   return {
-    input: { baseCurrency, start, end: opts.end, activities, quotes, fxToBase, multipliers: base.multipliers },
-    excludedAccounts: excluded.map((a) => a.name),
+    input: { baseCurrency, start, end: opts.end, activities, quotes, fxToBase, multipliers },
+    excludedAccounts,
+    approximateAccounts,
     accountIds,
     warnings: [...warnings],
     names,
     fullNames,
+    assetMeta,
     performance,
     twr: performance?.twr ?? null,
   };
