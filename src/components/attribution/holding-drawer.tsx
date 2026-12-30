@@ -16,7 +16,7 @@ import {
 import type Decimal from 'decimal.js';
 import { useMemo, type JSX } from 'react';
 import type { EngineActivity, LineResult } from '../../lib/attribution/types';
-import { displayNum, fmtPct, fmtWeightPct, ppToneClass, priceMoveLabel, toneClass } from '../../lib/format';
+import { displayNum, fmtPct, fmtUnsignedPct, ppToneClass, priceMoveLabel, toneClass } from '../../lib/format';
 import { CumulativeChart } from './cumulative-chart';
 
 const MASK = '••••';
@@ -145,7 +145,7 @@ export function HoldingDrawer({
             <div>
               <dt className="text-muted-foreground text-xs">Average weight</dt>
               <dd className={`font-medium tabular-nums ${line.averageWeightPct == null ? 'text-muted-foreground' : ''}`}>
-                {fmtWeightPct(line.averageWeightPct?.toNumber(), '–')}
+                {fmtUnsignedPct(line.averageWeightPct?.toNumber(), '–')}
               </dd>
             </div>
             <div>

@@ -17,6 +17,15 @@ test.describe('Portfolio Insights (mocked SDK)', () => {
     await expect(page.getByText('Income', { exact: true }).first()).toBeVisible();
     await expect(page.getByText(/Total gain/).first()).toBeVisible();
     await expect(page.getByRole('button', { name: /Wealthfolio TWR/ })).toContainText('+8.72%');
+    await expect(page.getByRole('button', { name: /IRR/ })).toContainText('+8.54%');
+
+    // Risk tooltip shows unsigned Volatility and signed Max drawdown.
+    await page.getByRole('button', { name: 'Risk' }).focus();
+    const riskTooltip = page.getByRole('tooltip');
+    await expect(riskTooltip).toContainText('11.40%');
+    await expect(riskTooltip).not.toContainText('+11.40%');
+    await expect(riskTooltip).toContainText('−6.20%');
+    await page.keyboard.press('Escape');
 
     const bodyText = await page.locator('body').innerText();
     expect(bodyText).not.toContain('NaN');
@@ -86,10 +95,21 @@ test.describe('Portfolio Insights (mocked SDK)', () => {
     await expect(page.locator('table tbody tr').first()).toContainText('VOO');
     await search.fill('');
 
-    // CSV Copy & Export buttons run without error.
+    // CSV Copy & Export buttons run without error and emit valid CSV payloads.
     await page.getByRole('button', { name: 'Copy CSV' }).click();
     await expect.poll(async () => page.evaluate(() => navigator.clipboard.readText())).toContain('VOO');
     await page.getByRole('button', { name: 'Export CSV' }).click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const saved = (window as Window & { __savedCsv?: Array<{ name: string; content: string }> }).__savedCsv ?? [];
+          return saved.at(-1) ?? null;
+        }),
+      )
+      .toMatchObject({
+        name: expect.stringMatching(/\.csv$/),
+        content: expect.stringContaining('VOO'),
+      });
 
     // HoldingDrawer drill-down shows unsigned Average weight.
     await page.locator('table tbody').getByRole('button', { name: 'VOO' }).click();

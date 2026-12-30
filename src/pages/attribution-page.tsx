@@ -49,7 +49,7 @@ import { attribute } from '../lib/attribution/attribute';
 import { buildRollup, isGroupBy, type GroupBy } from '../lib/attribution/rollup';
 import type { Components, LineResult } from '../lib/attribution/types';
 import { buildAttributionCsv, saveAttributionCsv } from '../lib/export-csv';
-import { buildFxMoveMap, displayNum, fmtPct, fmtWeightPct, fxMoveLabel, niceAxis, ppToneClass, toneClass } from '../lib/format';
+import { buildFxMoveMap, displayNum, fmtPct, fmtUnsignedPct, fxMoveLabel, niceAxis, ppToneClass, toneClass } from '../lib/format';
 import { calendarDay, createFxRateFetcher, loadAttributionInput, loadBase, resyncPrices, subscribePortfolioUpdates } from '../lib/load';
 import { PERIOD_VALUES, availableYears, isPeriod, periodRange, type Period } from '../lib/period';
 
@@ -774,7 +774,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                             {COLUMNS.map((c) => (
                               <TableHead
                                 key={c.key}
-                                className={c.key === 'name' ? 'bg-card sticky left-0 z-[1]' : 'text-right'}
+                                className={c.key === 'name' ? 'bg-card sticky left-0 z-[1] px-2.5' : 'px-2.5 text-right'}
                                 aria-sort={sort.key === c.key ? (sort.desc ? 'descending' : 'ascending') : 'none'}
                               >
                                 <button
@@ -805,7 +805,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                               const isHolding = groupBy === 'holding' && row.line != null;
                               return (
                                 <TableRow key={row.key}>
-                                  <TableCell className="bg-card sticky left-0 z-[1] font-medium whitespace-nowrap">
+                                  <TableCell className="bg-card sticky left-0 z-[1] px-2.5 font-medium whitespace-nowrap">
                                     <div className="flex flex-col">
                                       <span className="inline-flex items-center gap-1">
                                         {isHolding ? (
@@ -858,7 +858,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                                         )}
                                       </span>
                                       {fullName && (
-                                        <span className="text-muted-foreground max-w-[240px] truncate text-xs font-normal" title={fullName}>
+                                        <span className="text-muted-foreground max-w-[180px] truncate text-xs font-normal" title={fullName}>
                                           {fullName}
                                         </span>
                                       )}
@@ -880,7 +880,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                         </TableBody>
                         <TableFooter className="bg-muted">
                           <TableRow className="font-semibold">
-                            <TableCell className="bg-muted sticky left-0 z-[1]">Total</TableCell>
+                            <TableCell className="bg-muted sticky left-0 z-[1] px-2.5">Total</TableCell>
                             <ValueCells
                               c={data.result.total}
                               money={amount}
@@ -949,14 +949,14 @@ function ValueCells({
     const { colored = false, pp, na = false } = opts;
     if (na && displayNum(d) === 0 && (!pp || displayNum(pp) === 0)) {
       return (
-        <TableCell className="text-muted-foreground text-right tabular-nums">
+        <TableCell className="text-muted-foreground px-2.5 text-right tabular-nums">
           <span aria-hidden="true">–</span>
           <span className="sr-only">Not applicable</span>
         </TableCell>
       );
     }
     return (
-      <TableCell className={`text-right tabular-nums ${moneyTone(d, colored)}`}>
+      <TableCell className={`px-2.5 text-right tabular-nums ${moneyTone(d, colored)}`}>
         {fmtVal(d, f)}
         {pp !== undefined && <div className={`text-xs ${ppToneClass(pp)}`}>{fmtPct(pp?.toNumber(), '–')}</div>}
       </TableCell>
@@ -970,7 +970,7 @@ function ValueCells({
     c.feesAndTaxes.isZero();
   const incomeCell =
     !incomeNa && !c.feesAndTaxes.isZero() ? (
-      <TableCell className={`text-right tabular-nums ${moneyTone(c.income, true)}`}>
+      <TableCell className={`px-2.5 text-right tabular-nums ${moneyTone(c.income, true)}`}>
         <Tooltip>
           <TooltipTrigger asChild>
             <button type="button" className="cursor-help text-right underline decoration-dotted underline-offset-4">
@@ -1002,13 +1002,13 @@ function ValueCells({
       {cell(c.priceEffect, signed, { colored: true, pp: c.pricePp, na: notApplicable.price })}
       {cell(c.fxEffect, signed, { colored: true, pp: c.fxPp, na: notApplicable.fx })}
       {cell(c.gain, signed, { colored: true })}
-      <TableCell className={`text-right tabular-nums ${ppToneClass(c.contributionPp)}`}>
+      <TableCell className={`px-2.5 text-right tabular-nums ${ppToneClass(c.contributionPp)}`}>
         {fmtPct(c.contributionPp?.toNumber(), '–')}
       </TableCell>
-      <TableCell className={`text-right tabular-nums ${averageWeightPct == null ? 'text-muted-foreground' : ''}`}>
-        {fmtWeightPct(averageWeightPct?.toNumber(), '–')}
+      <TableCell className={`px-2.5 text-right tabular-nums ${averageWeightPct == null ? 'text-muted-foreground' : ''}`}>
+        {fmtUnsignedPct(averageWeightPct?.toNumber(), '–')}
       </TableCell>
-      <TableCell className={`text-right tabular-nums ${ppToneClass(standaloneReturnPct)}`}>
+      <TableCell className={`px-2.5 text-right tabular-nums ${ppToneClass(standaloneReturnPct)}`}>
         {fmtPct(standaloneReturnPct?.toNumber(), '–')}
       </TableCell>
     </>

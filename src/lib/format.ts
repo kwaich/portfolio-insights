@@ -26,8 +26,8 @@ export const clampZero = (n: number) => (Math.abs(n) < 0.005 ? 0 : n);
 export const fmtPct = (n: number | null | undefined, empty = 'n/a') =>
   n == null || !Number.isFinite(n) ? empty : pct.format(clampZero(n) / 100).replace('-', '−');
 
-/** Unsigned percentage for portfolio weights (`16.69%`, `100.00%`, `0.00%`). */
-export const fmtWeightPct = (n: number | null | undefined, empty = 'n/a') =>
+/** Unsigned percentage for non-directional metrics such as weights and volatility (`16.69%`, `100.00%`, `0.00%`). */
+export const fmtUnsignedPct = (n: number | null | undefined, empty = 'n/a') =>
   n == null || !Number.isFinite(n) ? empty : weightPct.format(clampZero(n) / 100).replace('-', '−');
 
 export const displayNum = (d: Decimal) => (d.toDecimalPlaces(2).isZero() ? 0 : d.toNumber());

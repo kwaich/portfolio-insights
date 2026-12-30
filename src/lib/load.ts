@@ -520,6 +520,10 @@ function toFiniteNumber(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null;
+}
+
 export async function loadPerformance(
   api: HostAPI,
   accountIds: string[],
@@ -539,11 +543,14 @@ export async function loadPerformance(
         };
   try {
     const r = await api.performance.calculateSummary(args);
+    const returns = isRecord(r.returns) ? (r.returns as Record<string, unknown>) : undefined;
+    const twrRaw = returns?.twr;
+    const mwrRaw = returns?.moneyWeighted;
     return {
-      twr: toFiniteNumber(r.returns?.twr),
-      annualizedTwr: toFiniteNumber(r.returns?.annualizedTwr),
-      irr: toFiniteNumber(r.returns?.irr),
-      annualizedIrr: toFiniteNumber(r.returns?.annualizedIrr),
+      twr: isRecord(twrRaw) ? toFiniteNumber(twrRaw.period) : toFiniteNumber(twrRaw),
+      annualizedTwr: isRecord(twrRaw) ? toFiniteNumber(twrRaw.annualized) : toFiniteNumber(returns?.annualizedTwr),
+      irr: isRecord(mwrRaw) ? toFiniteNumber(mwrRaw.period) : toFiniteNumber(returns?.irr),
+      annualizedIrr: isRecord(mwrRaw) ? toFiniteNumber(mwrRaw.annualized) : toFiniteNumber(returns?.annualizedIrr),
       volatility: toFiniteNumber(r.risk?.volatility),
       maxDrawdown: toFiniteNumber(r.risk?.maxDrawdown),
       peakDate: r.risk?.peakDate ?? null,

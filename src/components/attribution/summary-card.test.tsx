@@ -55,7 +55,9 @@ describe('SummaryCard', () => {
     expect(screen.getByText(/annualized/)).toBeInTheDocument();
     expect(screen.getByText(/Gross income/)).toBeInTheDocument();
     expect(screen.getByText(/Fees & taxes/)).toBeInTheDocument();
-    expect(screen.getByText(/Max drawdown/)).toBeInTheDocument();
+    expect(screen.getByText(/Volatility/).parentElement).toHaveTextContent('12.00%');
+    expect(screen.getByText(/Volatility/).parentElement).not.toHaveTextContent('+12.00%');
+    expect(screen.getByText(/Max drawdown/).parentElement).toHaveTextContent('−5.00%');
     expect(screen.getByText(/2025-02-01 → 2025-03-01/)).toBeInTheDocument();
   });
 

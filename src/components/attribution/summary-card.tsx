@@ -3,7 +3,7 @@ import type Decimal from 'decimal.js';
 import type { JSX } from 'react';
 import { diffDays } from '../../lib/attribution/series';
 import type { Components } from '../../lib/attribution/types';
-import { displayNum, fmtPct, ppToneClass, toneClass } from '../../lib/format';
+import { displayNum, fmtPct, fmtUnsignedPct, ppToneClass, toneClass } from '../../lib/format';
 import type { PerformanceMetricsSummary } from '../../lib/load';
 
 const MASK = '••••';
@@ -172,7 +172,7 @@ export function SummaryCard({
                   {performance.volatility != null && (
                     <div className="flex justify-between gap-4">
                       <span>Volatility</span>
-                      <span className="font-medium tabular-nums">{fmtPct(performance.volatility * 100)}</span>
+                      <span className="font-medium tabular-nums">{fmtUnsignedPct(performance.volatility * 100)}</span>
                     </div>
                   )}
                   {performance.maxDrawdown != null && (

@@ -5,7 +5,7 @@ import {
   clampZero,
   displayNum,
   fmtPct,
-  fmtWeightPct,
+  fmtUnsignedPct,
   fxMoveLabel,
   niceAxis,
   ppToneClass,
@@ -27,14 +27,14 @@ describe('format helpers', () => {
     expect(fmtPct(2.5)).toBe('+2.50%');
   });
 
-  it('formats portfolio weights without a leading plus sign', () => {
-    expect(fmtWeightPct(16.69)).toBe('16.69%');
-    expect(fmtWeightPct(100)).toBe('100.00%');
-    expect(fmtWeightPct(0)).toBe('0.00%');
-    expect(fmtWeightPct(-0.001)).toBe('0.00%');
-    expect(fmtWeightPct(-5.25)).toBe('−5.25%');
-    expect(fmtWeightPct(null, '–')).toBe('–');
-    expect(fmtWeightPct(Number.NaN)).toBe('n/a');
+  it('formats unsigned percentages (weights, volatility) without a leading plus sign', () => {
+    expect(fmtUnsignedPct(16.69)).toBe('16.69%');
+    expect(fmtUnsignedPct(100)).toBe('100.00%');
+    expect(fmtUnsignedPct(0)).toBe('0.00%');
+    expect(fmtUnsignedPct(-0.001)).toBe('0.00%');
+    expect(fmtUnsignedPct(-5.25)).toBe('−5.25%');
+    expect(fmtUnsignedPct(null, '–')).toBe('–');
+    expect(fmtUnsignedPct(Number.NaN)).toBe('n/a');
   });
 
   it('clamps near-zero numbers and converts display numbers', () => {

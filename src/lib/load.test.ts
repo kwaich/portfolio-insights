@@ -1110,6 +1110,46 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     troughDate: null,
     recoveryDate: null,
   });
+
+  // Wealthfolio 3.14+ nested returns views (twr and moneyWeighted).
+  api.performance.calculateSummary.mockResolvedValueOnce({
+    returns: {
+      twr: { period: 0.0988, annualized: 0.0992 },
+      moneyWeighted: { period: 0.095, annualized: 0.0955 },
+      returnOnCost: { period: 0.1 },
+    },
+    risk: { volatility: 0.12, maxDrawdown: -0.05, peakDate: '2026-02-01', troughDate: '2026-03-01', recoveryDate: null },
+  } as never);
+  expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-12-30')).toEqual({
+    twr: 0.0988,
+    annualizedTwr: 0.0992,
+    irr: 0.095,
+    annualizedIrr: 0.0955,
+    volatility: 0.12,
+    maxDrawdown: -0.05,
+    peakDate: '2026-02-01',
+    troughDate: '2026-03-01',
+    recoveryDate: null,
+  });
+
+  // Nested 3.14+ returns with missing/non-finite fields safely normalize to null.
+  api.performance.calculateSummary.mockResolvedValueOnce({
+    returns: {
+      twr: { period: null, annualized: Number.NaN },
+      moneyWeighted: { period: undefined, annualized: '' },
+    },
+  } as never);
+  expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-12-30')).toEqual({
+    twr: null,
+    annualizedTwr: null,
+    irr: null,
+    annualizedIrr: null,
+    volatility: null,
+    maxDrawdown: null,
+    peakDate: null,
+    troughDate: null,
+    recoveryDate: null,
+  });
 });
 
 describe('loadAttributionInput snapshots', () => {
