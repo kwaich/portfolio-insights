@@ -199,7 +199,7 @@ describe('HoldingDrawer', () => {
       expect(el.className).not.toContain('text-destructive');
     }
 
-    expect(screen.getByText('+25.00%')).toBeInTheDocument();
+    expect(screen.getByText('25.00%')).toBeInTheDocument();
     expect(screen.getByText('+12.50%')).toBeInTheDocument();
     expect(screen.getByText(/\+4\.76%/)).toBeInTheDocument();
     expect(screen.getByText(/\+10\.00%/)).toBeInTheDocument();

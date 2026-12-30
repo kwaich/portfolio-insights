@@ -1,0 +1,116 @@
+import { expect, test } from '@playwright/test';
+
+test.describe('Portfolio Insights (mocked SDK)', () => {
+  test('renders summary, every ContributionChart Y-axis label, and unsigned Avg weight with zero errors', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.goto('/');
+
+    // Wait for the attribution report to finish loading.
+    await expect(page.getByRole('list', { name: 'Return breakdown' })).toBeVisible();
+    await expect(page.getByText('Price', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('FX', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Income', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(/Total gain/).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: /Wealthfolio TWR/ })).toContainText('+8.72%');
+
+    const bodyText = await page.locator('body').innerText();
+    expect(bodyText).not.toContain('NaN');
+    expect(bodyText).not.toContain('undefined');
+
+    // Every non-zero bar in ContributionChart must have a rendered Y-axis label (no skipped alternating ticks).
+    const barCount = await page.locator('.recharts-bar-rectangle').count();
+    expect(barCount).toBeGreaterThan(0);
+    const yTicks = page.locator('.recharts-yAxis-tick-labels text');
+    await expect(yTicks).toHaveCount(9);
+    const yTickLabels = await yTicks.evaluateAll((els) =>
+      els.map((el) => (el.querySelector('title')?.textContent ?? el.textContent ?? '').trim()),
+    );
+    expect(yTickLabels).toEqual(['VOO', 'ASML.AS', 'VWRA.L', 'Cash EUR', 'SCHD', '7203.T', 'Cash CHF', 'NESN.SW', 'Cash JPY']);
+
+    // Avg weight column (body + footer) must never include a leading '+'.
+    const headerTexts = (await page.locator('table thead th').allTextContents()).map((t) => t.trim());
+    const avgWeightIdx = headerTexts.findIndex((t) => t.includes('Avg weight'));
+    expect(avgWeightIdx).toBeGreaterThan(-1);
+
+    const bodyWeights = await page.locator(`table tbody tr td:nth-child(${avgWeightIdx + 1})`).allTextContents();
+    expect(bodyWeights.length).toBeGreaterThan(0);
+    for (const w of bodyWeights) {
+      const trimmed = w.trim();
+      if (trimmed !== '–') {
+        expect(trimmed).not.toMatch(/^\+/);
+        expect(trimmed).toMatch(/^\d+\.\d{2}%$/);
+      }
+    }
+    const footerWeight = (await page.locator(`table tfoot tr td:nth-child(${avgWeightIdx + 1})`).innerText()).trim();
+    expect(footerWeight).toBe('100.00%');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('renders n/a instead of NaN% when host calculateSummary returns non-finite metrics', async ({ page }) => {
+    await page.goto('/?scenario=nan-twr');
+    await expect(page.getByRole('list', { name: 'Return breakdown' })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Wealthfolio TWR/ })).toContainText('n/a');
+    expect(await page.locator('body').innerText()).not.toContain('NaN');
+  });
+
+  test('supports chart view/unit toggles, TableToolbar filters, CSV export/copy, HoldingDrawer, and Group by', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('list', { name: 'Return breakdown' })).toBeVisible();
+
+    // Switch chart from By holding -> Over time and toggle % -> USD.
+    await page.getByRole('button', { name: 'Over time' }).click();
+    await expect(page.locator('.recharts-area')).toHaveCount(3);
+    await page.getByRole('group', { name: 'Chart unit' }).getByRole('button', { name: 'USD' }).click();
+    await expect(page.getByRole('group', { name: 'Chart unit' }).getByRole('button', { name: 'USD' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await page.getByRole('button', { name: 'By holding' }).click();
+    await expect(page.locator('.recharts-bar').first()).toBeVisible();
+
+    // TableToolbar: filter by search and Hide cash.
+    const initialRows = await page.locator('table tbody tr').count();
+    await page.getByRole('switch', { name: /Hide cash/i }).click();
+    const withoutCashRows = await page.locator('table tbody tr').count();
+    expect(withoutCashRows).toBeLessThan(initialRows);
+
+    const search = page.getByRole('searchbox', { name: 'Search holdings' });
+    await search.fill('VOO');
+    await expect(page.locator('table tbody tr')).toHaveCount(1);
+    await expect(page.locator('table tbody tr').first()).toContainText('VOO');
+    await search.fill('');
+
+    // CSV Copy & Export buttons run without error.
+    await page.getByRole('button', { name: 'Copy CSV' }).click();
+    await expect.poll(async () => page.evaluate(() => navigator.clipboard.readText())).toContain('VOO');
+    await page.getByRole('button', { name: 'Export CSV' }).click();
+
+    // HoldingDrawer drill-down shows unsigned Average weight.
+    await page.locator('table tbody').getByRole('button', { name: 'VOO' }).click();
+    const drawer = page.getByRole('dialog');
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText('Vanguard S&P 500 ETF');
+    const drawerWeight = (await drawer.locator('dt', { hasText: 'Average weight' }).locator('+ dd').innerText()).trim();
+    expect(drawerWeight).not.toMatch(/^\+/);
+    expect(drawerWeight).toMatch(/^\d+\.\d{2}%$/);
+    await drawer.locator('.recharts-area').first().waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+
+    // Switch Group by holding -> currency.
+    const groupSelect = page
+      .getByRole('combobox')
+      .filter({ hasText: /holding/i })
+      .first();
+    await groupSelect.click();
+    await page.getByRole('option', { name: /currency/i }).click();
+    await expect(page.locator('table tbody tr', { hasText: 'USD' }).first()).toBeVisible();
+    await expect(page.locator('table tbody tr', { hasText: 'EUR' }).first()).toBeVisible();
+  });
+});

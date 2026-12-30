@@ -514,6 +514,12 @@ export async function loadAttributionInput(
  * Several accounts need the host's account-scope `filter`, which the bridge forwards but the
  * SDK type doesn't declare (the old "TOTAL" pseudo-account id no longer works).
  */
+function toFiniteNumber(v: unknown): number | null {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 export async function loadPerformance(
   api: HostAPI,
   accountIds: string[],
@@ -534,12 +540,12 @@ export async function loadPerformance(
   try {
     const r = await api.performance.calculateSummary(args);
     return {
-      twr: r.returns?.twr ?? null,
-      annualizedTwr: r.returns?.annualizedTwr ?? null,
-      irr: r.returns?.irr ?? null,
-      annualizedIrr: r.returns?.annualizedIrr ?? null,
-      volatility: r.risk?.volatility ?? null,
-      maxDrawdown: r.risk?.maxDrawdown ?? null,
+      twr: toFiniteNumber(r.returns?.twr),
+      annualizedTwr: toFiniteNumber(r.returns?.annualizedTwr),
+      irr: toFiniteNumber(r.returns?.irr),
+      annualizedIrr: toFiniteNumber(r.returns?.annualizedIrr),
+      volatility: toFiniteNumber(r.risk?.volatility),
+      maxDrawdown: toFiniteNumber(r.risk?.maxDrawdown),
       peakDate: r.risk?.peakDate ?? null,
       troughDate: r.risk?.troughDate ?? null,
       recoveryDate: r.risk?.recoveryDate ?? null,

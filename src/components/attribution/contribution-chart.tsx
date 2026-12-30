@@ -270,6 +270,7 @@ export function ContributionChart({
             type="category"
             dataKey="name"
             width={190}
+            interval={0}
             tickLine={false}
             axisLine={false}
             // A plain <text> instead of recharts' default tick, which wraps long labels onto two lines.

@@ -52,6 +52,12 @@ jobs:
       - name: Test with coverage
         run: pnpm test:coverage
 
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: E2E tests (Playwright)
+        run: pnpm test:e2e
+
       - name: Coverage summary
         if: always()
         run: |

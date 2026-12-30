@@ -126,4 +126,30 @@ describe('SummaryCard', () => {
     expect(screen.getByText(/Volatility/)).toBeInTheDocument();
     expect(screen.queryByText(/Max drawdown/)).not.toBeInTheDocument();
   });
+
+  it('renders n/a instead of NaN% when Wealthfolio TWR is non-finite or null', () => {
+    render(
+      <SummaryCard
+        total={baseTotal}
+        averageCapital={D(1000)}
+        hasForeignExposure={false}
+        performance={{
+          twr: Number.NaN,
+          annualizedTwr: null,
+          irr: null,
+          annualizedIrr: null,
+          volatility: null,
+          maxDrawdown: null,
+          peakDate: null,
+          troughDate: null,
+          recoveryDate: null,
+        }}
+        signed={signed}
+        start="2025-12-31"
+        end="2026-12-30"
+      />,
+    );
+    expect(screen.getByText(/Wealthfolio TWR/)).toHaveTextContent('Wealthfolio TWR n/a');
+    expect(document.body.textContent).not.toContain('NaN');
+  });
 });

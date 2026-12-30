@@ -259,6 +259,7 @@ describe('ContributionChart', () => {
     expect(screen.getByText(/% unavailable/)).toBeInTheDocument();
     const parsed = JSON.parse(screen.getByTestId('composed-chart').dataset.chartData!);
     expect(parsed[0]).toEqual({ name: 'Global Equity Index Fund Class A', price: 120, fx: -20, income: 10, net: 110 });
+    expect(screen.getByTestId('y-axis-ticks')).toHaveAttribute('data-interval', '0');
     expect(screen.getByTestId('y-axis-ticks')).toHaveTextContent('Global Equity Index…');
 
     rerender(<ContributionChart rows={[]} baseCurrency="USD" averageCapital={D(-100)} />);

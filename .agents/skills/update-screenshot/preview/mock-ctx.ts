@@ -420,6 +420,8 @@ export function createMockAddonContext(): { ctx: AddonContext; queryClient: Quer
     },
   });
 
+  const scenario = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('scenario') : null;
+
   const api = {
     settings: { get: async () => settings },
     accounts: { getAll: async () => accounts },
@@ -434,10 +436,16 @@ export function createMockAddonContext(): { ctx: AddonContext; queryClient: Quer
         })),
     },
     performance: {
-      calculateSummary: async () => ({
-        returns: { twr: 0.0872, annualizedTwr: 0.0878, irr: 0.0854, annualizedIrr: 0.086 },
-        risk: { volatility: 0.114, maxDrawdown: -0.062, peakDate: '2026-02-19', troughDate: '2026-04-08', recoveryDate: null },
-      }),
+      calculateSummary: async () =>
+        scenario === 'nan-twr'
+          ? {
+              returns: { twr: Number.NaN, annualizedTwr: Number.POSITIVE_INFINITY, irr: Number.NaN, annualizedIrr: null },
+              risk: { volatility: Number.NaN, maxDrawdown: null, peakDate: null, troughDate: null, recoveryDate: null },
+            }
+          : {
+              returns: { twr: 0.0872, annualizedTwr: 0.0878, irr: 0.0854, annualizedIrr: 0.086 },
+              risk: { volatility: 0.114, maxDrawdown: -0.062, peakDate: '2026-02-19', troughDate: '2026-04-08', recoveryDate: null },
+            },
     },
     market: { sync: async () => {} },
     events: {

@@ -1093,6 +1093,23 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     troughDate: null,
     recoveryDate: null,
   });
+
+  // Non-finite values and empty strings normalize to null; numeric strings coerce to numbers.
+  api.performance.calculateSummary.mockResolvedValueOnce({
+    returns: { twr: Number.NaN, annualizedTwr: Number.POSITIVE_INFINITY, irr: '', annualizedIrr: '0.075' },
+    risk: { volatility: 'invalid', maxDrawdown: Number.NEGATIVE_INFINITY },
+  } as never);
+  expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-01-10')).toEqual({
+    twr: null,
+    annualizedTwr: null,
+    irr: null,
+    annualizedIrr: 0.075,
+    volatility: null,
+    maxDrawdown: null,
+    peakDate: null,
+    troughDate: null,
+    recoveryDate: null,
+  });
 });
 
 describe('loadAttributionInput snapshots', () => {

@@ -49,7 +49,7 @@ import { attribute } from '../lib/attribution/attribute';
 import { buildRollup, isGroupBy, type GroupBy } from '../lib/attribution/rollup';
 import type { Components, LineResult } from '../lib/attribution/types';
 import { buildAttributionCsv, saveAttributionCsv } from '../lib/export-csv';
-import { buildFxMoveMap, displayNum, fmtPct, fxMoveLabel, niceAxis, ppToneClass, toneClass } from '../lib/format';
+import { buildFxMoveMap, displayNum, fmtPct, fmtWeightPct, fxMoveLabel, niceAxis, ppToneClass, toneClass } from '../lib/format';
 import { calendarDay, createFxRateFetcher, loadAttributionInput, loadBase, resyncPrices, subscribePortfolioUpdates } from '../lib/load';
 import { PERIOD_VALUES, availableYears, isPeriod, periodRange, type Period } from '../lib/period';
 
@@ -1006,7 +1006,7 @@ function ValueCells({
         {fmtPct(c.contributionPp?.toNumber(), '–')}
       </TableCell>
       <TableCell className={`text-right tabular-nums ${averageWeightPct == null ? 'text-muted-foreground' : ''}`}>
-        {fmtPct(averageWeightPct?.toNumber(), '–')}
+        {fmtWeightPct(averageWeightPct?.toNumber(), '–')}
       </TableCell>
       <TableCell className={`text-right tabular-nums ${ppToneClass(standaloneReturnPct)}`}>
         {fmtPct(standaloneReturnPct?.toNumber(), '–')}

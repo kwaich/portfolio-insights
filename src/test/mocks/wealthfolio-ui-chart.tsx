@@ -160,6 +160,7 @@ export function YAxis({
   dataKey,
   domain,
   ticks,
+  interval,
   hide,
   tickFormatter,
   tick,
@@ -167,6 +168,7 @@ export function YAxis({
   type?: string;
   dataKey?: string;
   width?: number;
+  interval?: number | string;
   tickLine?: boolean;
   axisLine?: boolean;
   hide?: boolean;
@@ -178,7 +180,7 @@ export function YAxis({
   const data = useContext(ChartDataContext);
   if (tick && dataKey) {
     return (
-      <svg data-testid="y-axis-ticks">
+      <svg data-testid="y-axis-ticks" data-interval={interval !== undefined ? String(interval) : undefined}>
         {data.map((row, idx) => (
           <g key={idx}>{tick({ x: 0, y: idx * 20, payload: { value: String(row[dataKey] ?? '') } })}</g>
         ))}

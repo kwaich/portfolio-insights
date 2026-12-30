@@ -5,6 +5,7 @@ import {
   clampZero,
   displayNum,
   fmtPct,
+  fmtWeightPct,
   fxMoveLabel,
   niceAxis,
   ppToneClass,
@@ -15,12 +16,25 @@ import {
 } from './format';
 
 describe('format helpers', () => {
-  it('formats percentages with typographic minus and clamps negative zero', () => {
+  it('formats percentages with typographic minus, clamps negative zero, and rejects non-finite values', () => {
     expect(fmtPct(-1.234)).toBe('−1.23%');
     expect(fmtPct(-0.001)).toBe('0.00%');
     expect(fmtPct(null, '–')).toBe('–');
     expect(fmtPct(undefined)).toBe('n/a');
+    expect(fmtPct(Number.NaN)).toBe('n/a');
+    expect(fmtPct(Number.POSITIVE_INFINITY, '–')).toBe('–');
+    expect(fmtPct(Number.NEGATIVE_INFINITY)).toBe('n/a');
     expect(fmtPct(2.5)).toBe('+2.50%');
+  });
+
+  it('formats portfolio weights without a leading plus sign', () => {
+    expect(fmtWeightPct(16.69)).toBe('16.69%');
+    expect(fmtWeightPct(100)).toBe('100.00%');
+    expect(fmtWeightPct(0)).toBe('0.00%');
+    expect(fmtWeightPct(-0.001)).toBe('0.00%');
+    expect(fmtWeightPct(-5.25)).toBe('−5.25%');
+    expect(fmtWeightPct(null, '–')).toBe('–');
+    expect(fmtWeightPct(Number.NaN)).toBe('n/a');
   });
 
   it('clamps near-zero numbers and converts display numbers', () => {

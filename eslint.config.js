@@ -6,7 +6,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  globalIgnores(['dist', 'coverage']),
+  globalIgnores(['dist', 'coverage', 'playwright-report', 'test-results']),
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -24,6 +24,12 @@ export default defineConfig(
     files: ['.agents/skills/update-screenshot/preview/**/*.{ts,tsx}'],
     languageOptions: {
       globals: { ...globals.browser, ...globals.es2022 },
+    },
+  },
+  {
+    files: ['e2e/**/*.ts'],
+    languageOptions: {
+      globals: { ...globals.browser, ...globals.node, ...globals.es2022 },
     },
   },
   {
