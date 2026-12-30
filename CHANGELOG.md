@@ -9,13 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Summary return breakdown strip showing `Price`, `FX`, and `Income` (amount in base currency and `%` contribution), toned by rounded display value
+- Summary return breakdown strip showing `Price`, `FX`, and `Income` (amount in base currency and `%` contribution), toned by rounded display value, plus an Income tooltip splitting `Gross income` vs. `Fees & taxes`
 - Accessible, keyboard-focusable FX move tooltips on foreign-currency holding and cash badges showing the period's exchange-rate move from the loaded `fxToBase` series
+- Extended Wealthfolio activity parity: `CONVERSION_OUT`/`CONVERSION_IN` (cash and security conversions with fee handling), cash-settled `OPTION_EXERCISE`/`OPTION_ASSIGNMENT` (long/short/signed), `ADJUSTMENT` + `RETURN_OF_CAPITAL`/`NOTIONAL_DISTRIBUTION`, `LIABILITY_INTEREST_ACCRUAL`, and `LIABILITY_PRINCIPAL_PAYMENT`
+- Cumulative daily attribution series (`daily`) and per-line `averageCapital`, `averageWeightPct`, `standaloneReturnPct`, `startPrice`, `endPrice`, and `closed` metrics in the attribution engine
+- Full performance summary metrics alongside TWR (`IRR`, `annualizedTwr` / `annualizedIrr` on >365-day ranges, and `volatility` / `maxDrawdown` risk tooltip)
+- `Group by` rollup views (`Holding`, `Currency`, `Account`, `Account group`, `Asset type`) reusing exact partitioned `attribute()` for account/group views
+- Cumulative **Over time** attribution chart (`CumulativeChart`) with stacked `Price`/`FX`/`Income` areas, `Net gain` line, and `%`/base-currency toggle
+- Holding drill-down drawer (`HoldingDrawer` `Sheet`) showing local price/FX moves, weight, standalone return, mini cumulative chart, period activities (with `SPLIT` ratios formatted without currency prefixes), and inline `Re-sync prices`
+- Table toolbar (`TableToolbar`) with holding search, currency filter, `Hide cash` / `Hide closed` toggles, and RFC-4180 CSV export/copy (`files.openSaveDialog` permission with clipboard fallback and formula-injection neutralization)
+- Expanded period presets (`6M`, `5Y`, and complete prior-year `YEAR:YYYY` dropdown via `availableYears`) and multi-account/account-group `AccountFilter` with collapsed archived accounts and `Holdings only` badges
+- Batch **Re-sync all** action (`resyncPrices` accepting `string | string[]`), manual **Refresh** button, and passive `events.portfolio.onUpdateComplete` auto-refresh (suppressed while the addon's own re-sync is active)
+- Read-only Wealthfolio balance privacy integration (`useBalancePrivacy`), masking monetary amounts as `••••` across Summary, table, charts, alerts, and drawer while keeping percentages readable and disabling CSV export/copy
+- Opt-in approximate attribution for `HOLDINGS`-mode accounts via Wealthfolio periodic snapshots (`snapshots.getAll`, `snapshots.getByDate`), with an **Include holdings-mode accounts (approx.)** switch and informational caveat alert
 
 ### Changed
 
-- Holdings table mutes rounded-zero cells (`text-muted-foreground`), renders `–` (with an `sr-only` "Not applicable" label) for structurally non-applicable zero components (Price/Income on cash lines, FX on base-currency lines), and keeps the `Holding` column sticky on horizontal scroll
-- Contribution chart legend order now matches the bar stack (`Price`, `FX`, `Income`), row height is tightened to 26px, and the X-axis domain/ticks fit the stacked bar extents
+- Holdings table mutes rounded-zero cells (`text-muted-foreground`), renders `–` (with an `sr-only` "Not applicable" label) for structurally non-applicable zero components (Price/Income on cash lines, FX on base-currency lines), keeps the `Holding` column sticky on horizontal scroll, adds `Avg weight` and `Return` columns after `Contribution`, and shows `fullNames` subtitles and `Closed` badges
+- Contribution chart (`ContributionChart`) filters out all-zero rows, caps large portfolios to Top 6 / Bottom 6 + aggregated `Other (k)` with a **Show all** toggle, adds a `Scatter` net marker dot and `Net total` tooltip row (filtering Recharts `type === 'none'` entries from `@wealthfolio/ui/chart` legend/tooltip), adds a `%`/base-currency toggle, keeps legend order `Price`, `FX`, `Income`, tightens row height to 26px, and fits X-axis domain/ticks tightly
+- Summary card adapts its headline for single-currency portfolios (`Total return was …`), labels the opening valuation date as `Close of <start> → <end>` with an explanatory tooltip, and keeps charts visible in base currency with `%` disabled when average portfolio value is zero or negative
+- `Gross income` and `Fees & taxes` are tracked separately alongside net `income` (including `FEE_REFUND` / `TAX_REFUND`, transfer/conversion fees, credit-card interest, and liability interest accrual)
+- Percentage formatting (`src/lib/format.ts`) uses a consistent typographic minus (`−`) across Summary, table, and tooltips
+- FX exchange rates are cached across period changes in React Query (`createFxRateFetcher`) with a shared `IPC_CONCURRENCY = 8` limiter and mid-flight invalidation/removal guards; `splitAdjusted` sorts quote points once and the daily loop skips zero-quantity days
+- Legacy `ui.prefs` `accountId` migrates automatically to `accountIds[]`, dropping deleted account IDs and persisting resets
+
+### Fixed
+
+- Suppressed duplicate `"uses holdings tracking (no trade history)"` notices when an opted-in `HOLDINGS` account already reports `"has no snapshots"`
+- Guarded `SummaryCard` masked `'••••'` spans against leaking sign/zero tone classes (`text-success`/`text-destructive`) when balance privacy is active
+- Handled cancelled save dialogs (`false`/`null` from `files.openSaveDialog`) without falling back to clipboard or showing a false `"Saved"` toast
+- Cleared open `HoldingDrawer` selection when changing period/account/group/holdings filters so switching back cannot unexpectedly reopen it
+- Preserved offsetting non-zero cash `grossIncome`/`feesAndTaxes` rows in the `Income` cell instead of hiding them as `–`
+- Formatted `SPLIT` activity ratios without currency prefixes in `HoldingDrawer`
+- Prevented Recharts `Scatter` `type === 'none'` entries from leaking into `@wealthfolio/ui/chart` `ChartLegendContent` and `ChartTooltipContent`
+- Prevented mid-flight FX cache invalidations (including TanStack Query v5 suppressed repeat invalidations) from overwriting post-invalidation rates or clearing `isInvalidated`
+
+### Permissions
+
+- Added `files.openSaveDialog` (used only when saving a CSV export) and `snapshots.getAll` / `snapshots.getByDate` (used only when opt-in holdings-mode attribution is enabled)
 
 ## [1.1.0] - 2026-12-27
 
