@@ -135,6 +135,12 @@ test.describe('Portfolio Insights (mocked SDK)', () => {
   });
 
   test('adapts cleanly to 390px mobile viewport without page overflow or oversized chart Y-axis', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
     await expect(page.getByRole('list', { name: 'Return breakdown' })).toBeVisible();
@@ -150,8 +156,9 @@ test.describe('Portfolio Insights (mocked SDK)', () => {
     await customBtn.scrollIntoViewIfNeeded();
     await expect(customBtn).toBeVisible();
 
-    // ContributionChart Y-axis shrinks to compact width so bars remain readable on mobile.
-    const yAxisBox = await page.locator('.recharts-yAxis').first().boundingBox();
-    expect(yAxisBox?.width ?? 999).toBeLessThanOrEqual(110);
+    // ContributionChart Y-axis shrinks to compact width once ResizeObserver runs.
+    await expect.poll(async () => (await page.locator('.recharts-yAxis').first().boundingBox())?.width ?? 999).toBeLessThanOrEqual(110);
+
+    expect(errors).toEqual([]);
   });
 });

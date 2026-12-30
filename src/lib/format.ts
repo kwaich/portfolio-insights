@@ -26,7 +26,7 @@ export const clampZero = (n: number) => (Math.abs(n) < 0.005 ? 0 : n);
 export const fmtPct = (n: number | null | undefined, empty = 'n/a') =>
   n == null || !Number.isFinite(n) ? empty : pct.format(clampZero(n) / 100).replace('-', '−');
 
-/** Unsigned percentage for non-directional metrics such as weights and volatility (`16.69%`, `100.00%`, `0.00%`). */
+/** Percentage without a leading `+` (preserves `−` on negative values) for metrics like weights and volatility (`16.69%`, `100.00%`, `0.00%`). */
 export const fmtUnsignedPct = (n: number | null | undefined, empty = 'n/a') =>
   n == null || !Number.isFinite(n) ? empty : weightPct.format(clampZero(n) / 100).replace('-', '−');
 

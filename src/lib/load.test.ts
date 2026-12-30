@@ -1140,20 +1140,21 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     recoveryDate: null,
   });
 
-  // Nested 3.14+ returns with missing/non-finite fields safely normalize to null and preserve unavailableReason.
+  // Nested 3.14+ returns with missing/non-finite fields safely normalize to null and preserve trimmed unavailableReason.
   api.performance.calculateSummary.mockResolvedValueOnce({
     returns: {
-      twr: { period: null, annualized: Number.NaN, unavailableReason: 'TWR unavailable for mixed scopes.' },
-      moneyWeighted: { period: undefined, annualized: '' },
-      returnOnCost: { period: 0.117 },
+      twr: { period: true, annualized: '   ', unavailableReason: '  TWR unavailable for mixed scopes.  ' },
+      moneyWeighted: { period: [], annualized: [0.1] },
+      returnOnCost: { period: false },
     },
+    risk: { volatility: true, maxDrawdown: '   ' },
   } as never);
   expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-12-30')).toEqual({
     twr: null,
     annualizedTwr: null,
     irr: null,
     annualizedIrr: null,
-    returnOnCost: 0.117,
+    returnOnCost: null,
     twrUnavailableReason: 'TWR unavailable for mixed scopes.',
     volatility: null,
     maxDrawdown: null,
@@ -1163,15 +1164,33 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
   });
 });
 
-it('records profileErrors instead of throwing when getProfile resolves to undefined', async () => {
+it('records profileErrors instead of throwing when getProfile resolves to undefined (base and snapshot-only)', async () => {
   const { api, hostApi } = makeHostApi();
-  api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+  api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' }), makeAccount({ id: 'h1', trackingMode: 'HOLDINGS' })]);
   api.activities.getAll.mockResolvedValue([makeActivity({ accountId: 'a1', assetId: 'GHOST', date: new Date(2026, 0, 5) })]);
-  api.assets.getProfile.mockResolvedValueOnce(undefined as never);
+  api.snapshots.getAll.mockResolvedValue([{ id: 's1', snapshotDate: '2026-01-05' } as never]);
+  api.snapshots.getByDate.mockResolvedValue([
+    {
+      id: 'SEC-h1-SNAPGHOST',
+      holdingType: 'security',
+      instrument: { id: 'SNAPGHOST', symbol: 'SNAPGHOST', name: 'Snapshot Ghost' },
+      localCurrency: 'USD',
+      quantity: 5,
+    } as never,
+  ]);
+  api.assets.getProfile.mockResolvedValue(undefined as never);
 
   const base = await loadBase(hostApi);
   expect(base.profileErrors.GHOST).toContain('GHOST');
   expect(base.multipliers.GHOST).toBeUndefined();
+
+  const loaded = await loadAttributionInput(
+    hostApi,
+    base,
+    { accountIds: ['a1', 'h1'], start: '2026-01-01', end: '2026-01-10', includeHoldingsAccounts: true },
+    async () => [],
+  );
+  expect(loaded.warnings.some((w) => w.includes('SNAPGHOST'))).toBe(true);
 });
 
 describe('loadAttributionInput snapshots', () => {

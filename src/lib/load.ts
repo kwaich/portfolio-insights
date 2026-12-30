@@ -423,6 +423,10 @@ export async function loadAttributionInput(
       await mapLimit(snapshotOnlyIds, IPC_CONCURRENCY, (id) =>
         api.assets.getProfile(id).then(
           (asset) => {
+            if (!asset) {
+              nextProfileErrors[id] = `Asset profile for ${id} unavailable; valued at 1 unit per contract`;
+              return;
+            }
             nextMultipliers[id] = contractMultiplier(asset);
             nextAssetMeta[id] = { instrumentType: asset.instrumentType ?? null, kind: asset.kind ?? null };
             delete nextProfileErrors[id];
@@ -521,13 +525,16 @@ export async function loadAttributionInput(
  * SDK type doesn't declare (the old "TOTAL" pseudo-account id no longer works).
  */
 function toFiniteNumber(v: unknown): number | null {
-  if (v == null || v === '') return null;
-  const n = typeof v === 'number' ? v : Number(v);
-  return Number.isFinite(n) ? n : null;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null;
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 export async function loadPerformance(
@@ -549,20 +556,18 @@ export async function loadPerformance(
         };
   try {
     const r = await api.performance.calculateSummary(args);
-    const returns = isRecord(r.returns) ? (r.returns as Record<string, unknown>) : undefined;
+    const returns = isRecord(r.returns) ? r.returns : undefined;
     const twrRaw = returns?.twr;
     const mwrRaw = returns?.moneyWeighted;
     const rocRaw = returns?.returnOnCost;
+    const unavailableReason = isRecord(twrRaw) && typeof twrRaw.unavailableReason === 'string' ? twrRaw.unavailableReason.trim() : '';
     return {
       twr: isRecord(twrRaw) ? toFiniteNumber(twrRaw.period) : toFiniteNumber(twrRaw),
       annualizedTwr: isRecord(twrRaw) ? toFiniteNumber(twrRaw.annualized) : toFiniteNumber(returns?.annualizedTwr),
       irr: isRecord(mwrRaw) ? toFiniteNumber(mwrRaw.period) : toFiniteNumber(returns?.irr),
       annualizedIrr: isRecord(mwrRaw) ? toFiniteNumber(mwrRaw.annualized) : toFiniteNumber(returns?.annualizedIrr),
       returnOnCost: isRecord(rocRaw) ? toFiniteNumber(rocRaw.period) : null,
-      twrUnavailableReason:
-        isRecord(twrRaw) && typeof twrRaw.unavailableReason === 'string' && twrRaw.unavailableReason.trim()
-          ? twrRaw.unavailableReason
-          : null,
+      twrUnavailableReason: unavailableReason || null,
       volatility: toFiniteNumber(r.risk?.volatility),
       maxDrawdown: toFiniteNumber(r.risk?.maxDrawdown),
       peakDate: r.risk?.peakDate ?? null,

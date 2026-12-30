@@ -24,7 +24,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `npx vite --config .agents/skills/update-screenshot/preview/vite.config.ts --strictPort --port ${PREVIEW_PORT}`,
+    command: `pnpm exec vite --config .agents/skills/update-screenshot/preview/vite.config.ts --strictPort --port ${PREVIEW_PORT}`,
     env: { ...process.env, REPO_ROOT: process.cwd() },
     url: PREVIEW_URL,
     reuseExistingServer: !process.env.CI,

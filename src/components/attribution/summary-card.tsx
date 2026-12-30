@@ -155,7 +155,7 @@ export function SummaryCard({
                 </TooltipContent>
               </Tooltip>
             )}
-            {isMultiYear && performance?.annualizedTwr != null && (
+            {isMultiYear && performance?.twr != null && performance.annualizedTwr != null && (
               <span>
                 Annualized TWR <span className="text-foreground font-medium tabular-nums">{fmtPct(performance.annualizedTwr * 100)}</span>
               </span>
