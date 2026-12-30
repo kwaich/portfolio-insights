@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-30
+
 ### Added
 
 - Summary return breakdown strip showing `Price`, `FX`, and `Income` (amount in base currency and `%` contribution), toned by rounded display value, plus an Income tooltip splitting `Gross income` vs. `Fees & taxes`
