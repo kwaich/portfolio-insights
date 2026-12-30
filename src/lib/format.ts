@@ -8,6 +8,13 @@ const pct = new Intl.NumberFormat(undefined, {
   signDisplay: 'exceptZero',
 });
 
+const weightPct = new Intl.NumberFormat(undefined, {
+  style: 'percent',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+  signDisplay: 'auto',
+});
+
 const priceFmt = new Intl.NumberFormat(undefined, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -15,9 +22,13 @@ const priceFmt = new Intl.NumberFormat(undefined, {
 
 export const clampZero = (n: number) => (Math.abs(n) < 0.005 ? 0 : n);
 
-/** `n` is in percent (pp); `empty` when it can't be computed. Uses typographic minus `'−'`. */
+/** `n` is in percent (pp); `empty` when missing or non-finite. Uses typographic minus `'−'`. */
 export const fmtPct = (n: number | null | undefined, empty = 'n/a') =>
-  n == null ? empty : pct.format(clampZero(n) / 100).replace('-', '−');
+  n == null || !Number.isFinite(n) ? empty : pct.format(clampZero(n) / 100).replace('-', '−');
+
+/** Percentage without a leading `+` (preserves `−` on negative values) for metrics like weights and volatility (`16.69%`, `100.00%`, `0.00%`). */
+export const fmtUnsignedPct = (n: number | null | undefined, empty = 'n/a') =>
+  n == null || !Number.isFinite(n) ? empty : weightPct.format(clampZero(n) / 100).replace('-', '−');
 
 export const displayNum = (d: Decimal) => (d.toDecimalPlaces(2).isZero() ? 0 : d.toNumber());
 

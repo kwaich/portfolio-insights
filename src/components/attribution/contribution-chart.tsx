@@ -15,7 +15,7 @@ import {
   type ChartConfig,
 } from '@wealthfolio/ui/chart';
 import Decimal from 'decimal.js';
-import { useMemo, useState, type ComponentProps, type JSX } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type JSX } from 'react';
 import type { RollupRow } from '../../lib/attribution/rollup';
 import { clampZero, niceAxis } from '../../lib/format';
 
@@ -24,6 +24,11 @@ const MASK = '••••';
 const CHART_ROW_HEIGHT = 26;
 const TOP_BOTTOM_COUNT = 6;
 const COLLAPSE_THRESHOLD = 12;
+const COMPACT_BREAKPOINT_PX = 520;
+const Y_AXIS_WIDTH_DESKTOP = 190;
+const Y_AXIS_WIDTH_COMPACT = 100;
+const MAX_LABEL_DESKTOP = 20;
+const MAX_LABEL_COMPACT = 12;
 
 const chartConfig = {
   price: { label: 'Price', color: 'var(--chart-1)' },
@@ -101,8 +106,24 @@ export function ContributionChart({
   const canPp = averageCapital.gt(0);
   const [localUnit, setLocalUnit] = useState<'pp' | 'ccy'>('pp');
   const [showAll, setShowAll] = useState(false);
+  const [containerWidth, setContainerWidth] = useState<number>(0);
+  const containerRef = useRef<HTMLDivElement>(null);
   const activeUnit: 'pp' | 'ccy' = canPp ? (unit ?? localUnit) : 'ccy';
   const hideMoney = maskMoney && activeUnit === 'ccy';
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => setContainerWidth(el.clientWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const isCompact = containerWidth > 0 && containerWidth < COMPACT_BREAKPOINT_PX;
+  const yAxisWidth = isCompact ? Y_AXIS_WIDTH_COMPACT : Y_AXIS_WIDTH_DESKTOP;
+  const maxLabelLen = isCompact ? MAX_LABEL_COMPACT : MAX_LABEL_DESKTOP;
 
   const selectUnit = (next: 'pp' | 'ccy') => {
     if (next === 'pp' && !canPp) return;
@@ -229,7 +250,7 @@ export function ContributionChart({
   };
 
   return (
-    <div className="space-y-3">
+    <div ref={containerRef} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {nonZeroCount > COLLAPSE_THRESHOLD && (
@@ -269,14 +290,15 @@ export function ContributionChart({
           <YAxis
             type="category"
             dataKey="name"
-            width={190}
+            width={yAxisWidth}
+            interval={0}
             tickLine={false}
             axisLine={false}
             // A plain <text> instead of recharts' default tick, which wraps long labels onto two lines.
             tick={({ x, y, payload }: { x: number | string; y: number | string; payload: { value: string } }) => (
               <text x={x} y={y} dy={4} textAnchor="end" fontSize={12} className="fill-muted-foreground">
                 <title>{payload.value}</title>
-                {payload.value.length > 20 ? `${payload.value.slice(0, 19)}…` : payload.value}
+                {payload.value.length > maxLabelLen ? `${payload.value.slice(0, maxLabelLen - 1)}…` : payload.value}
               </text>
             )}
           />
@@ -308,10 +330,10 @@ export function ContributionChart({
           />
           {/* Recharts sorts legend items alphabetically; keep the bar stack's reading order instead. */}
           <ChartLegend itemSorter={legendSorter} content={<FilteredLegendContent />} />
-          <Bar dataKey="price" stackId="c" fill="var(--color-price)" />
-          <Bar dataKey="fx" stackId="c" fill="var(--color-fx)" />
-          <Bar dataKey="income" stackId="c" fill="var(--color-income)" />
-          <Scatter dataKey="net" fill="var(--color-net)" legendType="none" tooltipType="none" />
+          <Bar dataKey="price" stackId="c" fill="var(--color-price)" isAnimationActive={false} />
+          <Bar dataKey="fx" stackId="c" fill="var(--color-fx)" isAnimationActive={false} />
+          <Bar dataKey="income" stackId="c" fill="var(--color-income)" isAnimationActive={false} />
+          <Scatter dataKey="net" fill="var(--color-net)" legendType="none" tooltipType="none" isAnimationActive={false} />
         </ComposedChart>
       </ChartContainer>
     </div>

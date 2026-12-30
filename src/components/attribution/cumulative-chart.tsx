@@ -194,10 +194,41 @@ export function CumulativeChart({
             }
           />
           <ChartLegend itemSorter={legendSorter} content={<ChartLegendContent />} />
-          <Area type="monotone" dataKey="price" stackId="a" stroke="var(--color-price)" fill="var(--color-price)" fillOpacity={0.35} />
-          <Area type="monotone" dataKey="fx" stackId="a" stroke="var(--color-fx)" fill="var(--color-fx)" fillOpacity={0.35} />
-          <Area type="monotone" dataKey="income" stackId="a" stroke="var(--color-income)" fill="var(--color-income)" fillOpacity={0.35} />
-          <Line type="monotone" dataKey="gain" stroke="var(--color-gain)" strokeWidth={2} dot={data.length <= 1} />
+          <Area
+            type="monotone"
+            dataKey="price"
+            stackId="a"
+            stroke="var(--color-price)"
+            fill="var(--color-price)"
+            fillOpacity={0.35}
+            isAnimationActive={false}
+          />
+          <Area
+            type="monotone"
+            dataKey="fx"
+            stackId="a"
+            stroke="var(--color-fx)"
+            fill="var(--color-fx)"
+            fillOpacity={0.35}
+            isAnimationActive={false}
+          />
+          <Area
+            type="monotone"
+            dataKey="income"
+            stackId="a"
+            stroke="var(--color-income)"
+            fill="var(--color-income)"
+            fillOpacity={0.35}
+            isAnimationActive={false}
+          />
+          <Line
+            type="monotone"
+            dataKey="gain"
+            stroke="var(--color-gain)"
+            strokeWidth={2}
+            dot={data.length <= 1}
+            isAnimationActive={false}
+          />
         </ComposedChart>
       </ChartContainer>
     </div>

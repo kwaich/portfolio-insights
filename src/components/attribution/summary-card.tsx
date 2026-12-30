@@ -3,7 +3,7 @@ import type Decimal from 'decimal.js';
 import type { JSX } from 'react';
 import { diffDays } from '../../lib/attribution/series';
 import type { Components } from '../../lib/attribution/types';
-import { displayNum, fmtPct, ppToneClass, toneClass } from '../../lib/format';
+import { displayNum, fmtPct, fmtUnsignedPct, ppToneClass, toneClass } from '../../lib/format';
 import type { PerformanceMetricsSummary } from '../../lib/load';
 
 const MASK = '••••';
@@ -132,12 +132,30 @@ export function SummaryCard({
                   </span>
                 </button>
               </TooltipTrigger>
-              <TooltipContent className="max-w-xs">
-                Time-weighted return: daily returns compounded, so the timing and size of deposits and withdrawals have no effect. It
-                differs from simple return when money moved in or out during the period.
+              <TooltipContent className="max-w-xs space-y-1">
+                <p>
+                  Time-weighted return: daily returns compounded, so the timing and size of deposits and withdrawals have no effect. It
+                  differs from simple return when money moved in or out during the period.
+                </p>
+                {performance?.twr == null && performance?.twrUnavailableReason && (
+                  <p className="text-muted-foreground">{performance.twrUnavailableReason}</p>
+                )}
               </TooltipContent>
             </Tooltip>
-            {isMultiYear && performance?.annualizedTwr != null && (
+            {performance?.twr == null && performance?.returnOnCost != null && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button type="button" className="cursor-help text-left underline decoration-dotted underline-offset-4">
+                    ROI <span className="text-foreground font-medium tabular-nums">{fmtPct(performance.returnOnCost * 100)}</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-xs">
+                  Return on cost: gain divided by capital put in. Wealthfolio reports this instead of TWR when holdings-mode accounts are
+                  included.
+                </TooltipContent>
+              </Tooltip>
+            )}
+            {isMultiYear && performance?.twr != null && performance.annualizedTwr != null && (
               <span>
                 Annualized TWR <span className="text-foreground font-medium tabular-nums">{fmtPct(performance.annualizedTwr * 100)}</span>
               </span>
@@ -172,7 +190,7 @@ export function SummaryCard({
                   {performance.volatility != null && (
                     <div className="flex justify-between gap-4">
                       <span>Volatility</span>
-                      <span className="font-medium tabular-nums">{fmtPct(performance.volatility * 100)}</span>
+                      <span className="font-medium tabular-nums">{fmtUnsignedPct(performance.volatility * 100)}</span>
                     </div>
                   )}
                   {performance.maxDrawdown != null && (

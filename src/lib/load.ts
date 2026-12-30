@@ -103,6 +103,8 @@ export interface PerformanceMetricsSummary {
   annualizedTwr: number | null;
   irr: number | null;
   annualizedIrr: number | null;
+  returnOnCost?: number | null;
+  twrUnavailableReason?: string | null;
   volatility: number | null;
   maxDrawdown: number | null;
   peakDate: string | null;
@@ -234,6 +236,10 @@ export async function loadBase(api: HostAPI) {
   await mapLimit(assetIds, IPC_CONCURRENCY, (id) =>
     api.assets.getProfile(id).then(
       (asset) => {
+        if (!asset) {
+          profileErrors[id] = `Asset profile for ${id} unavailable; valued at 1 unit per contract`;
+          return;
+        }
         multipliers[id] = contractMultiplier(asset);
         assetMeta[id] = { instrumentType: asset.instrumentType ?? null, kind: asset.kind ?? null };
       },
@@ -417,6 +423,10 @@ export async function loadAttributionInput(
       await mapLimit(snapshotOnlyIds, IPC_CONCURRENCY, (id) =>
         api.assets.getProfile(id).then(
           (asset) => {
+            if (!asset) {
+              nextProfileErrors[id] = `Asset profile for ${id} unavailable; valued at 1 unit per contract`;
+              return;
+            }
             nextMultipliers[id] = contractMultiplier(asset);
             nextAssetMeta[id] = { instrumentType: asset.instrumentType ?? null, kind: asset.kind ?? null };
             delete nextProfileErrors[id];
@@ -514,6 +524,19 @@ export async function loadAttributionInput(
  * Several accounts need the host's account-scope `filter`, which the bridge forwards but the
  * SDK type doesn't declare (the old "TOTAL" pseudo-account id no longer works).
  */
+function toFiniteNumber(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
 export async function loadPerformance(
   api: HostAPI,
   accountIds: string[],
@@ -533,13 +556,20 @@ export async function loadPerformance(
         };
   try {
     const r = await api.performance.calculateSummary(args);
+    const returns = isRecord(r.returns) ? r.returns : undefined;
+    const twrRaw = returns?.twr;
+    const mwrRaw = returns?.moneyWeighted;
+    const rocRaw = returns?.returnOnCost;
+    const unavailableReason = isRecord(twrRaw) && typeof twrRaw.unavailableReason === 'string' ? twrRaw.unavailableReason.trim() : '';
     return {
-      twr: r.returns?.twr ?? null,
-      annualizedTwr: r.returns?.annualizedTwr ?? null,
-      irr: r.returns?.irr ?? null,
-      annualizedIrr: r.returns?.annualizedIrr ?? null,
-      volatility: r.risk?.volatility ?? null,
-      maxDrawdown: r.risk?.maxDrawdown ?? null,
+      twr: isRecord(twrRaw) ? toFiniteNumber(twrRaw.period) : toFiniteNumber(twrRaw),
+      annualizedTwr: isRecord(twrRaw) ? toFiniteNumber(twrRaw.annualized) : toFiniteNumber(returns?.annualizedTwr),
+      irr: isRecord(mwrRaw) ? toFiniteNumber(mwrRaw.period) : toFiniteNumber(returns?.irr),
+      annualizedIrr: isRecord(mwrRaw) ? toFiniteNumber(mwrRaw.annualized) : toFiniteNumber(returns?.annualizedIrr),
+      returnOnCost: isRecord(rocRaw) ? toFiniteNumber(rocRaw.period) : null,
+      twrUnavailableReason: unavailableReason || null,
+      volatility: toFiniteNumber(r.risk?.volatility),
+      maxDrawdown: toFiniteNumber(r.risk?.maxDrawdown),
       peakDate: r.risk?.peakDate ?? null,
       troughDate: r.risk?.troughDate ?? null,
       recoveryDate: r.risk?.recoveryDate ?? null,

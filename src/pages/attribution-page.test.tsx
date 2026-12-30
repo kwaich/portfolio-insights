@@ -1467,7 +1467,8 @@ describe('AttributionPage', () => {
         expect(row[PRICE].querySelector('div')).toHaveClass('text-success');
         expect(row[8]).toHaveTextContent('+15.00%');
         expect(row[8]).toHaveClass('text-success');
-        expect(row[9]).toHaveTextContent('+80.00%');
+        expect(row[9]).toHaveTextContent('80.00%');
+        expect(row[9]).not.toHaveTextContent('+80.00%');
         expect(row[10]).toHaveTextContent('+15.00%');
 
         const incomeTooltip = within(row[INCOME]).getByRole('tooltip');

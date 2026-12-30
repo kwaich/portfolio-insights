@@ -1073,6 +1073,8 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     annualizedTwr: 0.11,
     irr: 0.1,
     annualizedIrr: 0.09,
+    returnOnCost: null,
+    twrUnavailableReason: null,
     volatility: 0.15,
     maxDrawdown: -0.08,
     peakDate: '2026-01-02',
@@ -1087,12 +1089,108 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     annualizedTwr: null,
     irr: null,
     annualizedIrr: null,
+    returnOnCost: null,
+    twrUnavailableReason: null,
     volatility: null,
     maxDrawdown: null,
     peakDate: null,
     troughDate: null,
     recoveryDate: null,
   });
+
+  // Non-finite values and empty strings normalize to null; numeric strings coerce to numbers.
+  api.performance.calculateSummary.mockResolvedValueOnce({
+    returns: { twr: Number.NaN, annualizedTwr: Number.POSITIVE_INFINITY, irr: '', annualizedIrr: '0.075' },
+    risk: { volatility: 'invalid', maxDrawdown: Number.NEGATIVE_INFINITY },
+  } as never);
+  expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-01-10')).toEqual({
+    twr: null,
+    annualizedTwr: null,
+    irr: null,
+    annualizedIrr: 0.075,
+    returnOnCost: null,
+    twrUnavailableReason: null,
+    volatility: null,
+    maxDrawdown: null,
+    peakDate: null,
+    troughDate: null,
+    recoveryDate: null,
+  });
+
+  // Wealthfolio 3.14+ nested returns views (twr and moneyWeighted).
+  api.performance.calculateSummary.mockResolvedValueOnce({
+    returns: {
+      twr: { period: 0.0988, annualized: 0.0992 },
+      moneyWeighted: { period: 0.095, annualized: 0.0955 },
+      returnOnCost: { period: 0.1 },
+    },
+    risk: { volatility: 0.12, maxDrawdown: -0.05, peakDate: '2026-02-01', troughDate: '2026-03-01', recoveryDate: null },
+  } as never);
+  expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-12-30')).toEqual({
+    twr: 0.0988,
+    annualizedTwr: 0.0992,
+    irr: 0.095,
+    annualizedIrr: 0.0955,
+    returnOnCost: 0.1,
+    twrUnavailableReason: null,
+    volatility: 0.12,
+    maxDrawdown: -0.05,
+    peakDate: '2026-02-01',
+    troughDate: '2026-03-01',
+    recoveryDate: null,
+  });
+
+  // Nested 3.14+ returns with missing/non-finite fields safely normalize to null and preserve trimmed unavailableReason.
+  api.performance.calculateSummary.mockResolvedValueOnce({
+    returns: {
+      twr: { period: true, annualized: '   ', unavailableReason: '  TWR unavailable for mixed scopes.  ' },
+      moneyWeighted: { period: [], annualized: [0.1] },
+      returnOnCost: { period: false },
+    },
+    risk: { volatility: true, maxDrawdown: '   ' },
+  } as never);
+  expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-12-30')).toEqual({
+    twr: null,
+    annualizedTwr: null,
+    irr: null,
+    annualizedIrr: null,
+    returnOnCost: null,
+    twrUnavailableReason: 'TWR unavailable for mixed scopes.',
+    volatility: null,
+    maxDrawdown: null,
+    peakDate: null,
+    troughDate: null,
+    recoveryDate: null,
+  });
+});
+
+it('records profileErrors instead of throwing when getProfile resolves to undefined (base and snapshot-only)', async () => {
+  const { api, hostApi } = makeHostApi();
+  api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' }), makeAccount({ id: 'h1', trackingMode: 'HOLDINGS' })]);
+  api.activities.getAll.mockResolvedValue([makeActivity({ accountId: 'a1', assetId: 'GHOST', date: new Date(2026, 0, 5) })]);
+  api.snapshots.getAll.mockResolvedValue([{ id: 's1', snapshotDate: '2026-01-05' } as never]);
+  api.snapshots.getByDate.mockResolvedValue([
+    {
+      id: 'SEC-h1-SNAPGHOST',
+      holdingType: 'security',
+      instrument: { id: 'SNAPGHOST', symbol: 'SNAPGHOST', name: 'Snapshot Ghost' },
+      localCurrency: 'USD',
+      quantity: 5,
+    } as never,
+  ]);
+  api.assets.getProfile.mockResolvedValue(undefined as never);
+
+  const base = await loadBase(hostApi);
+  expect(base.profileErrors.GHOST).toContain('GHOST');
+  expect(base.multipliers.GHOST).toBeUndefined();
+
+  const loaded = await loadAttributionInput(
+    hostApi,
+    base,
+    { accountIds: ['a1', 'h1'], start: '2026-01-01', end: '2026-01-10', includeHoldingsAccounts: true },
+    async () => [],
+  );
+  expect(loaded.warnings.some((w) => w.includes('SNAPGHOST'))).toBe(true);
 });
 
 describe('loadAttributionInput snapshots', () => {

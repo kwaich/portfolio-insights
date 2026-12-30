@@ -420,6 +420,8 @@ export function createMockAddonContext(): { ctx: AddonContext; queryClient: Quer
     },
   });
 
+  const scenario = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('scenario') : null;
+
   const api = {
     settings: { get: async () => settings },
     accounts: { getAll: async () => accounts },
@@ -434,10 +436,24 @@ export function createMockAddonContext(): { ctx: AddonContext; queryClient: Quer
         })),
     },
     performance: {
-      calculateSummary: async () => ({
-        returns: { twr: 0.0872, annualizedTwr: 0.0878, irr: 0.0854, annualizedIrr: 0.086 },
-        risk: { volatility: 0.114, maxDrawdown: -0.062, peakDate: '2026-02-19', troughDate: '2026-04-08', recoveryDate: null },
-      }),
+      calculateSummary: async () =>
+        scenario === 'nan-twr'
+          ? {
+              returns: {
+                twr: { period: Number.NaN, annualized: Number.POSITIVE_INFINITY },
+                moneyWeighted: { period: Number.NaN, annualized: null },
+                returnOnCost: {},
+              },
+              risk: { volatility: Number.NaN, maxDrawdown: null, peakDate: null, troughDate: null, recoveryDate: null },
+            }
+          : {
+              returns: {
+                twr: { period: 0.0872, annualized: 0.0878 },
+                moneyWeighted: { period: 0.0854, annualized: 0.086 },
+                returnOnCost: {},
+              },
+              risk: { volatility: 0.114, maxDrawdown: -0.062, peakDate: '2026-02-19', troughDate: '2026-04-08', recoveryDate: null },
+            },
     },
     market: { sync: async () => {} },
     events: {
@@ -447,7 +463,19 @@ export function createMockAddonContext(): { ctx: AddonContext; queryClient: Quer
       },
     },
     files: {
-      openSaveDialog: async () => true,
+      openSaveDialog: async (content: Uint8Array | Blob | string, name: string) => {
+        if (typeof window !== 'undefined') {
+          const text =
+            typeof content === 'string'
+              ? content
+              : content instanceof Uint8Array
+                ? new TextDecoder().decode(content)
+                : await content.text();
+          const w = window as Window & { __savedCsv?: Array<{ name: string; content: string }> };
+          w.__savedCsv = [...(w.__savedCsv ?? []), { name, content: text }];
+        }
+        return true;
+      },
     },
     snapshots: {
       getAll: async () => [],
