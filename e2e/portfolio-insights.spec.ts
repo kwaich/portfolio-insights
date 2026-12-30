@@ -133,4 +133,25 @@ test.describe('Portfolio Insights (mocked SDK)', () => {
     await expect(page.locator('table tbody tr', { hasText: 'USD' }).first()).toBeVisible();
     await expect(page.locator('table tbody tr', { hasText: 'EUR' }).first()).toBeVisible();
   });
+
+  test('adapts cleanly to 390px mobile viewport without page overflow or oversized chart Y-axis', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await expect(page.getByRole('list', { name: 'Return breakdown' })).toBeVisible();
+
+    const overflow = await page.evaluate(() => ({
+      scrollW: document.documentElement.scrollWidth,
+      clientW: document.documentElement.clientWidth,
+    }));
+    expect(overflow.scrollW).toBeLessThanOrEqual(overflow.clientW + 1);
+
+    // Period toggle bar scrolls inside its own wrapper so Custom remains accessible.
+    const customBtn = page.getByRole('button', { name: 'Custom' });
+    await customBtn.scrollIntoViewIfNeeded();
+    await expect(customBtn).toBeVisible();
+
+    // ContributionChart Y-axis shrinks to compact width so bars remain readable on mobile.
+    const yAxisBox = await page.locator('.recharts-yAxis').first().boundingBox();
+    expect(yAxisBox?.width ?? 999).toBeLessThanOrEqual(110);
+  });
 });

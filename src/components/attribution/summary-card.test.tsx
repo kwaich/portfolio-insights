@@ -154,4 +154,32 @@ describe('SummaryCard', () => {
     expect(screen.getByText(/Wealthfolio TWR/)).toHaveTextContent('Wealthfolio TWR n/a');
     expect(document.body.textContent).not.toContain('NaN');
   });
+
+  it('shows twrUnavailableReason and ROI when TWR is unavailable on mixed scopes', () => {
+    render(
+      <SummaryCard
+        total={baseTotal}
+        averageCapital={D(1000)}
+        hasForeignExposure={false}
+        performance={{
+          twr: null,
+          annualizedTwr: null,
+          irr: null,
+          annualizedIrr: null,
+          returnOnCost: 0.117,
+          twrUnavailableReason: 'TWR unavailable for mixed transaction and holdings scopes.',
+          volatility: null,
+          maxDrawdown: null,
+          peakDate: null,
+          troughDate: null,
+          recoveryDate: null,
+        }}
+        signed={signed}
+        start="2025-12-31"
+        end="2026-12-30"
+      />,
+    );
+    expect(screen.getByText('TWR unavailable for mixed transaction and holdings scopes.')).toBeInTheDocument();
+    expect(screen.getByText(/ROI/).parentElement).toHaveTextContent('+11.70%');
+  });
 });

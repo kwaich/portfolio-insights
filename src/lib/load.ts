@@ -103,6 +103,8 @@ export interface PerformanceMetricsSummary {
   annualizedTwr: number | null;
   irr: number | null;
   annualizedIrr: number | null;
+  returnOnCost?: number | null;
+  twrUnavailableReason?: string | null;
   volatility: number | null;
   maxDrawdown: number | null;
   peakDate: string | null;
@@ -234,6 +236,10 @@ export async function loadBase(api: HostAPI) {
   await mapLimit(assetIds, IPC_CONCURRENCY, (id) =>
     api.assets.getProfile(id).then(
       (asset) => {
+        if (!asset) {
+          profileErrors[id] = `Asset profile for ${id} unavailable; valued at 1 unit per contract`;
+          return;
+        }
         multipliers[id] = contractMultiplier(asset);
         assetMeta[id] = { instrumentType: asset.instrumentType ?? null, kind: asset.kind ?? null };
       },
@@ -546,11 +552,17 @@ export async function loadPerformance(
     const returns = isRecord(r.returns) ? (r.returns as Record<string, unknown>) : undefined;
     const twrRaw = returns?.twr;
     const mwrRaw = returns?.moneyWeighted;
+    const rocRaw = returns?.returnOnCost;
     return {
       twr: isRecord(twrRaw) ? toFiniteNumber(twrRaw.period) : toFiniteNumber(twrRaw),
       annualizedTwr: isRecord(twrRaw) ? toFiniteNumber(twrRaw.annualized) : toFiniteNumber(returns?.annualizedTwr),
       irr: isRecord(mwrRaw) ? toFiniteNumber(mwrRaw.period) : toFiniteNumber(returns?.irr),
       annualizedIrr: isRecord(mwrRaw) ? toFiniteNumber(mwrRaw.annualized) : toFiniteNumber(returns?.annualizedIrr),
+      returnOnCost: isRecord(rocRaw) ? toFiniteNumber(rocRaw.period) : null,
+      twrUnavailableReason:
+        isRecord(twrRaw) && typeof twrRaw.unavailableReason === 'string' && twrRaw.unavailableReason.trim()
+          ? twrRaw.unavailableReason
+          : null,
       volatility: toFiniteNumber(r.risk?.volatility),
       maxDrawdown: toFiniteNumber(r.risk?.maxDrawdown),
       peakDate: r.risk?.peakDate ?? null,

@@ -1073,6 +1073,8 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     annualizedTwr: 0.11,
     irr: 0.1,
     annualizedIrr: 0.09,
+    returnOnCost: null,
+    twrUnavailableReason: null,
     volatility: 0.15,
     maxDrawdown: -0.08,
     peakDate: '2026-01-02',
@@ -1087,6 +1089,8 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     annualizedTwr: null,
     irr: null,
     annualizedIrr: null,
+    returnOnCost: null,
+    twrUnavailableReason: null,
     volatility: null,
     maxDrawdown: null,
     peakDate: null,
@@ -1104,6 +1108,8 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     annualizedTwr: null,
     irr: null,
     annualizedIrr: 0.075,
+    returnOnCost: null,
+    twrUnavailableReason: null,
     volatility: null,
     maxDrawdown: null,
     peakDate: null,
@@ -1125,6 +1131,8 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     annualizedTwr: 0.0992,
     irr: 0.095,
     annualizedIrr: 0.0955,
+    returnOnCost: 0.1,
+    twrUnavailableReason: null,
     volatility: 0.12,
     maxDrawdown: -0.05,
     peakDate: '2026-02-01',
@@ -1132,11 +1140,12 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     recoveryDate: null,
   });
 
-  // Nested 3.14+ returns with missing/non-finite fields safely normalize to null.
+  // Nested 3.14+ returns with missing/non-finite fields safely normalize to null and preserve unavailableReason.
   api.performance.calculateSummary.mockResolvedValueOnce({
     returns: {
-      twr: { period: null, annualized: Number.NaN },
+      twr: { period: null, annualized: Number.NaN, unavailableReason: 'TWR unavailable for mixed scopes.' },
       moneyWeighted: { period: undefined, annualized: '' },
+      returnOnCost: { period: 0.117 },
     },
   } as never);
   expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-12-30')).toEqual({
@@ -1144,12 +1153,25 @@ it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters b
     annualizedTwr: null,
     irr: null,
     annualizedIrr: null,
+    returnOnCost: 0.117,
+    twrUnavailableReason: 'TWR unavailable for mixed scopes.',
     volatility: null,
     maxDrawdown: null,
     peakDate: null,
     troughDate: null,
     recoveryDate: null,
   });
+});
+
+it('records profileErrors instead of throwing when getProfile resolves to undefined', async () => {
+  const { api, hostApi } = makeHostApi();
+  api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+  api.activities.getAll.mockResolvedValue([makeActivity({ accountId: 'a1', assetId: 'GHOST', date: new Date(2026, 0, 5) })]);
+  api.assets.getProfile.mockResolvedValueOnce(undefined as never);
+
+  const base = await loadBase(hostApi);
+  expect(base.profileErrors.GHOST).toContain('GHOST');
+  expect(base.multipliers.GHOST).toBeUndefined();
 });
 
 describe('loadAttributionInput snapshots', () => {

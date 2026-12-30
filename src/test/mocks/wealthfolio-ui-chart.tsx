@@ -317,7 +317,7 @@ export function ReferenceLine(_props: { x?: number; y?: number; stroke?: string 
   return null;
 }
 
-export function Bar(_props: { dataKey?: string; stackId?: string; fill?: string }) {
+export function Bar(_props: { dataKey?: string; stackId?: string; fill?: string; isAnimationActive?: boolean }) {
   return null;
 }
 

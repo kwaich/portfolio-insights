@@ -520,13 +520,15 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
       <PageHeader heading="Portfolio Insights" text="FX attribution and contribution analysis" />
       <PageContent className="space-y-6">
         <div className="flex flex-wrap items-center gap-3">
-          <AnimatedToggleGroup
-            aria-label="Period"
-            items={PERIODS}
-            value={togglePeriod}
-            onValueChange={(period) => savePrefs({ period })}
-            size="sm"
-          />
+          <div className="max-w-full overflow-x-auto">
+            <AnimatedToggleGroup
+              aria-label="Period"
+              items={PERIODS}
+              value={togglePeriod}
+              onValueChange={(period) => savePrefs({ period })}
+              size="sm"
+            />
+          </div>
           {years.length > 0 && (
             <Select
               value={prefs?.period.startsWith('YEAR:') ? prefs.period : ''}
@@ -858,7 +860,11 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
                                         )}
                                       </span>
                                       {fullName && (
-                                        <span className="text-muted-foreground max-w-[180px] truncate text-xs font-normal" title={fullName}>
+                                        <span
+                                          className="text-muted-foreground block max-w-[180px] truncate overflow-hidden text-xs font-normal"
+                                          style={{ maxWidth: 180 }}
+                                          title={fullName}
+                                        >
                                           {fullName}
                                         </span>
                                       )}
