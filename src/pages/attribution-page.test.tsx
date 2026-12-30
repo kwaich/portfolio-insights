@@ -1986,4 +1986,139 @@ describe('AttributionPage', () => {
       await waitFor(() => expect(api.toast.warning).toHaveBeenCalledWith(expect.stringContaining('still no prices')));
     });
   });
+
+  describe('Risk view integration', () => {
+    function seedRiskPortfolio(deps: ReturnType<typeof makeAddonContext>) {
+      const mainAcct = makeAccount({ id: 'a1', name: 'Main Brokerage', trackingMode: 'TRANSACTIONS' });
+      deps.api.settings.get.mockResolvedValue(makeSettings({ baseCurrency: 'SGD' }));
+      deps.api.accounts.getAll.mockResolvedValue([mainAcct]);
+      deps.api.activities.getAll.mockResolvedValue([
+        makeActivity({
+          accountId: 'a1',
+          date: new Date(2025, 11, 31),
+          activityType: 'BUY',
+          assetId: 'LOCAL',
+          assetSymbol: 'D05',
+          assetName: 'DBS Group',
+          quantity: '100',
+          unitPrice: '40',
+          currency: 'SGD',
+        }),
+        makeActivity({
+          accountId: 'a1',
+          date: new Date(2025, 11, 31),
+          activityType: 'BUY',
+          assetId: 'FX',
+          assetSymbol: 'VOO',
+          assetName: 'Vanguard S&P 500',
+          quantity: '10',
+          unitPrice: '400',
+          currency: 'USD',
+          accountCurrency: 'SGD',
+          fxRate: '1.3',
+        }),
+      ]);
+      deps.api.assets.getProfile.mockImplementation(async (id) => makeAsset({ id, instrumentType: id === 'LOCAL' ? 'EQUITY' : 'ETF' }));
+      const dates = Array.from({ length: 12 }, (_, i) => {
+        const d = new Date(2026, 0, 1 + i);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      });
+      deps.api.quotes.getHistory.mockImplementation(async (id) =>
+        dates.map((day, idx) =>
+          makeQuote({
+            assetId: id,
+            timestamp: `${day}T00:00:00Z`,
+            close: id === 'LOCAL' ? 40 + (idx % 2 === 0 ? idx * 0.5 : -idx * 0.3) : 400 + (idx % 3 === 0 ? -idx * 4 : idx * 3),
+            currency: id === 'LOCAL' ? 'SGD' : 'USD',
+          }),
+        ),
+      );
+      deps.api.exchangeRates.getRatesForDates.mockImplementation(async (pairs) =>
+        pairs.map((p, idx) => ({ ...p, rate: 1.3 + (idx % 2 === 0 ? 0.01 : -0.01), error: null })),
+      );
+      deps.api.performance.calculateSummary.mockResolvedValue({ returns: { twr: 0.04 } } as never);
+    }
+
+    it('switches between Attribution and Risk views and persists viewMode in ui.prefs', async () => {
+      const user = userEvent.setup();
+      const { api } = renderPage(seedRiskPortfolio);
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: 'Attribution' })).toHaveAttribute('aria-checked', 'true');
+
+      await user.click(screen.getByRole('radio', { name: 'Risk' }));
+      expect(await screen.findByRole('heading', { name: 'Risk breakdown' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Underwater drawdown' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Risk contribution' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Correlation matrix' })).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: 'Holdings (SGD)' })).not.toBeInTheDocument();
+      expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"viewMode":"risk"'));
+
+      await user.click(screen.getByRole('radio', { name: 'Attribution' }));
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: 'Risk breakdown' })).not.toBeInTheDocument();
+      expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"viewMode":"attribution"'));
+    });
+
+    it('defaults to Attribution view when viewMode is missing or invalid in saved prefs', async () => {
+      const missing = renderPage((deps) => {
+        seedRiskPortfolio(deps);
+        deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', groupBy: 'holding' }));
+      });
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: 'Attribution' })).toHaveAttribute('aria-checked', 'true');
+      missing.unmount();
+
+      const invalid = renderPage((deps) => {
+        seedRiskPortfolio(deps);
+        deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', viewMode: 'bogus' }));
+      });
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: 'Attribution' })).toHaveAttribute('aria-checked', 'true');
+      expect(invalid.api.logger.warn).not.toHaveBeenCalled();
+      invalid.unmount();
+    });
+
+    it('clears HoldingDrawer selection when switching to Risk view and updates risk breakdown when Group by changes', async () => {
+      const user = userEvent.setup();
+      renderPage(seedRiskPortfolio);
+
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      await user.click(within(rowOf('D05')).getByRole('button', { name: 'D05' }));
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('radio', { name: 'Risk' }));
+      expect(await screen.findByRole('heading', { name: 'Risk breakdown' })).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      // Grouping by currency updates the first column header and rows inside Risk breakdown
+      await user.selectOptions(screen.getByLabelText('Group by'), 'currency');
+      const breakdownCard = screen.getByRole('heading', { name: 'Risk breakdown' }).closest('div')!.parentElement!;
+      const table = within(breakdownCard).getByRole('table');
+      expect(await within(table).findByRole('columnheader', { name: 'Currency' })).toBeInTheDocument();
+      expect(within(table.querySelector('tbody')!).getByText('SGD')).toBeInTheDocument();
+      expect(within(table.querySelector('tbody')!).getByText('USD')).toBeInTheDocument();
+
+      // Switching back to Attribution does not reopen the previously selected HoldingDrawer
+      await user.selectOptions(screen.getByLabelText('Group by'), 'holding');
+      await user.click(screen.getByRole('radio', { name: 'Attribution' }));
+      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('renders Risk view cleanly with no monetary masks or leaks when balances are hidden', async () => {
+      setMockBalanceHidden(true);
+      renderPage((deps) => {
+        seedRiskPortfolio(deps);
+        deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', viewMode: 'risk' }));
+      });
+
+      expect(await screen.findByRole('heading', { name: 'Risk breakdown' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Underwater drawdown' })).toBeInTheDocument();
+      expect(screen.queryByText('••••')).not.toBeInTheDocument();
+      // Ensure raw base-currency monetary symbols or totals are not shown in Risk view
+      const pageText = document.body.textContent ?? '';
+      expect(pageText).not.toMatch(/SGD\s*\d|\$\s*\d/);
+    });
+  });
 });
