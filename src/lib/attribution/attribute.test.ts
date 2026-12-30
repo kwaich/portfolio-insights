@@ -17,8 +17,12 @@ const quotes = (currency: string, ...closes: [string, number][]) => ({
 function run(input: Partial<AttributionInput> & Pick<AttributionInput, 'activities'>): AttributionResult {
   const r = attribute({ baseCurrency: 'SGD', start: D0, end: D1, quotes: {}, fxToBase: {}, ...input });
   // Reconciliation must hold in every scenario.
-  for (const l of r.lines) expect(l.reconciled, `${l.key} residual ${l.residual}`).toBe(true);
+  for (const l of r.lines) {
+    expect(l.reconciled, `${l.key} residual ${l.residual}`).toBe(true);
+    expect(l.grossIncome.plus(l.feesAndTaxes).equals(l.income), `${l.key} grossIncome + feesAndTaxes !== income`).toBe(true);
+  }
   expect(r.total.reconciled, `total residual ${r.total.residual}`).toBe(true);
+  expect(r.total.grossIncome.plus(r.total.feesAndTaxes).equals(r.total.income), 'total grossIncome + feesAndTaxes !== income').toBe(true);
   // Contributions sum to the portfolio total.
   if (r.total.contributionPp) {
     const s = r.lines.reduce((a, l) => a + l.contributionPp!.toNumber(), 0);
@@ -241,6 +245,26 @@ describe('edge cases', () => {
     expect(a.gain.toNumber()).toBe(80);
     expect(r.total.externalFlows.toNumber()).toBe(1350);
   });
+
+  it('produces exact results when an asset is unheld for the first 200 days', () => {
+    const start = '2025-01-01';
+    const buyDay = addDays(start, 200);
+    const end = addDays(start, 210);
+    const r = run({
+      start,
+      end,
+      activities: [
+        act({ date: start, type: 'DEPOSIT', amount: '10000' }),
+        act({ date: buyDay, type: 'BUY', assetId: 'LATE', quantity: '10', unitPrice: '100' }),
+      ],
+      quotes: { LATE: quotes('SGD', [start, 50], [buyDay, 100], [end, 110]) },
+    });
+    const late = line(r, 'asset:LATE');
+    expect(late.startValue.toNumber()).toBe(0);
+    expect(late.priceEffect.toNumber()).toBe(100);
+    expect(late.endValue.toNumber()).toBe(1100);
+    expect(r.averageCapital.toNumber()).toBe(10000);
+  });
 });
 
 describe('splits (match Wealthfolio)', () => {
@@ -293,6 +317,25 @@ describe('splits (match Wealthfolio)', () => {
       [act({ date: D1, type: 'SPLIT', assetId: 'X', amount: '2' })],
     );
     expect(line(r, 'asset:X').endValue.toNumber()).toBe(1100);
+  });
+
+  it('handles multiple unadjusted splits with unsorted quote points', () => {
+    const r = run({
+      start: '2026-01-01',
+      end: '2026-01-10',
+      activities: [
+        act({ date: '2026-01-01', type: 'BUY', assetId: 'S', quantity: '1', unitPrice: '400' }),
+        act({ date: '2026-01-03', type: 'SPLIT', assetId: 'S', amount: '2' }),
+        act({ date: '2026-01-06', type: 'SPLIT', assetId: 'S', amount: '2' }),
+      ],
+      quotes: {
+        S: quotes('SGD', ['2026-01-10', 105], ['2026-01-01', 400], ['2026-01-06', 100], ['2026-01-03', 200]),
+      },
+    });
+    const s = line(r, 'asset:S');
+    expect(s.startValue.toNumber()).toBe(400);
+    expect(s.endValue.toNumber()).toBe(420);
+    expect(s.priceEffect.toNumber()).toBe(20);
   });
 });
 
@@ -775,7 +818,7 @@ describe('Wealthfolio parity (P0 fixes)', () => {
     expect(r.warnings).toContain('No quotes for B; valued at its trade prices');
   });
 
-  it('closes options on OPTION_EXPIRE and zero-cash OPTION_EXERCISE/OPTION_ASSIGNMENT, but warns on cash-settled exercises', () => {
+  it('closes options on OPTION_EXPIRE, zero-cash OPTION_EXERCISE/OPTION_ASSIGNMENT, and cash-settled OPTION_EXERCISE', () => {
     const r = run({
       activities: [
         act({ date: D0, type: 'BUY', assetId: 'C1', quantity: '1', unitPrice: '5' }),
@@ -797,8 +840,10 @@ describe('Wealthfolio parity (P0 fixes)', () => {
     expect(line(r, 'asset:C1').endValue.toNumber()).toBe(0);
     expect(line(r, 'asset:C2').endValue.toNumber()).toBe(0);
     expect(line(r, 'asset:P1').endValue.toNumber()).toBe(0);
-    expect(line(r, 'asset:C3').endValue.toNumber()).toBe(2);
-    expect(r.warnings).toEqual(['Ignored 1 ADJUSTMENT activity']);
+    expect(line(r, 'asset:C3').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:C3').netFlows.toNumber()).toBe(-50);
+    expect(line(r, 'asset:C3').priceEffect.toNumber()).toBe(48);
+    expect(r.warnings).toEqual([]);
   });
 
   it('models DIVIDEND RETURN_OF_CAPITAL as capital returned offsetting ex-distribution drop', () => {
@@ -1238,5 +1283,268 @@ describe('seeded reconciliation invariants', () => {
       const r = run({ start, end, activities, quotes: quotesMap, fxToBase });
       expect(r.total.externalFlows.minus(expectedExternalFlows).abs().lte('1e-9')).toBe(true);
     }
+  });
+});
+
+describe('extended Wealthfolio activity types', () => {
+  it('reconciles same-day CONVERSION_OUT + CONVERSION_IN with FX spread vs close rates', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000', currency: 'USD' }),
+        act({ date: D1, type: 'CONVERSION_OUT', amount: '1000', currency: 'USD' }),
+        act({ date: D1, type: 'CONVERSION_IN', amount: '1320', currency: 'SGD' }),
+      ],
+      fxToBase: {
+        USD: [
+          { date: D0, value: 1.35 },
+          { date: D1, value: 1.34 },
+        ],
+      },
+    });
+    expect(line(r, 'cash:USD').endValue.toNumber()).toBe(0);
+    expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(1320);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('handles security CONVERSION_OUT/CONVERSION_IN with fee', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '100' }),
+        act({ date: D0, type: 'BUY', assetId: 'OLD', quantity: '10', unitPrice: '10' }),
+        act({ date: D1, type: 'CONVERSION_OUT', assetId: 'OLD', quantity: '10', fee: '5' }),
+        act({ date: D1, type: 'CONVERSION_IN', assetId: 'NEW', quantity: '20' }),
+      ],
+      quotes: {
+        OLD: quotes('SGD', [D0, 10], [D1, 10]),
+        NEW: quotes('SGD', [D1, 5]),
+      },
+    });
+    expect(line(r, 'asset:OLD').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:OLD').income.toNumber()).toBe(-5);
+    expect(line(r, 'asset:NEW').endValue.toNumber()).toBe(100);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('tracks pre-start CONVERSION_IN/CONVERSION_OUT positions in activeAssetIds', () => {
+    const acts = [
+      act({ date: '2025-12-01', type: 'CONVERSION_IN', assetId: 'CONV_CLOSED', quantity: '10' }),
+      act({ date: '2025-12-10', type: 'CONVERSION_OUT', assetId: 'CONV_CLOSED', quantity: '10' }),
+      act({ date: '2025-12-10', type: 'CONVERSION_IN', assetId: 'CONV_OPEN', quantity: '5' }),
+    ];
+    expect(activeAssetIds(acts, D0, D1)).toEqual(['CONV_OPEN']);
+  });
+
+  it('closes a short option on cash-settled OPTION_ASSIGNMENT and debits cash', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000' }),
+        act({ date: D0, type: 'SELL', subtype: 'SELL_TO_OPEN', assetId: 'PUT1', quantity: '1', unitPrice: '2' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_ASSIGNMENT', assetId: 'PUT1', quantity: '1', amount: '500' }),
+      ],
+      multipliers: { PUT1: '100' },
+      quotes: { PUT1: quotes('SGD', [D0, 2], [D1, 5]) },
+    });
+    const opt = line(r, 'asset:PUT1');
+    expect(opt.endValue.toNumber()).toBe(0);
+    expect(opt.netFlows.toNumber()).toBe(500);
+    expect(opt.priceEffect.toNumber()).toBe(-300);
+    expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(700);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('handles signed negative cash settlement and zero-held option settlements safely', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000' }),
+        act({ date: D0, type: 'BUY', assetId: 'CALL1', quantity: '1', unitPrice: '2' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXERCISE', assetId: 'CALL1', quantity: '1', amount: '-50' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_EXPIRY', assetId: 'ORPHAN_EXP', quantity: '1' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'OPTION_ASSIGNMENT', assetId: 'ORPHAN_CASH', quantity: '1', amount: '25' }),
+      ],
+      multipliers: { CALL1: '100' },
+      quotes: {
+        CALL1: quotes('SGD', [D0, 2], [D1, 0]),
+        ORPHAN_EXP: quotes('SGD', [D0, 1], [D1, 1]),
+        ORPHAN_CASH: quotes('SGD', [D0, 1], [D1, 1]),
+      },
+    });
+    expect(line(r, 'asset:CALL1').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:CALL1').netFlows.toNumber()).toBe(50);
+    expect(line(r, 'cash:SGD').endValue.toNumber()).toBe(1000 - 200 - 50 - 25);
+    expect(r.lines.find((l) => l.key === 'asset:ORPHAN_EXP')).toBeUndefined();
+    expect(line(r, 'asset:ORPHAN_CASH').endValue.toNumber()).toBe(0);
+    expect(line(r, 'asset:ORPHAN_CASH').netFlows.toNumber()).toBe(25);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('excludes pre-start cash-settled OPTION_EXERCISE positions in activeAssetIds and ignores zero-held settlements', () => {
+    const acts = [
+      act({ date: '2025-12-01', type: 'BUY', assetId: 'CALL1', quantity: '1', unitPrice: '2' }),
+      act({ date: '2025-12-20', type: 'ADJUSTMENT', subtype: 'OPTION_EXERCISE', assetId: 'CALL1', quantity: '1', amount: '400' }),
+      act({ date: '2025-12-20', type: 'ADJUSTMENT', subtype: 'OPTION_EXPIRY', assetId: 'ORPHAN', quantity: '1' }),
+    ];
+    expect(activeAssetIds(acts, D0, D1, { CALL1: '100' })).toEqual([]);
+  });
+
+  it('handles ADJUSTMENT RETURN_OF_CAPITAL, NOTIONAL_DISTRIBUTION, LIABILITY_INTEREST_ACCRUAL, and LIABILITY_PRINCIPAL_PAYMENT', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000' }),
+        act({ date: D0, type: 'BUY', assetId: 'REIT', quantity: '100', unitPrice: '10' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'RETURN_OF_CAPITAL', assetId: 'REIT', amount: '50' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'NOTIONAL_DISTRIBUTION', assetId: 'REIT', amount: '20' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'LIABILITY_INTEREST_ACCRUAL', amount: '15' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'LIABILITY_PRINCIPAL_PAYMENT', amount: '200' }),
+      ],
+      quotes: { REIT: quotes('SGD', [D0, 10], [D1, 9.5]) },
+    });
+    expect(line(r, 'asset:REIT').netFlows.toNumber()).toBe(-50);
+    expect(line(r, 'asset:REIT').income.toNumber()).toBe(0);
+    expect(line(r, 'cash:SGD').income.toNumber()).toBe(-15);
+    expect(line(r, 'cash:SGD').netFlows.toNumber()).toBe(50 - 200);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('handles LIABILITY_INTEREST_ACCRUAL via INTEREST and asset-linked/cost-fallback ADJUSTMENT plus signed LIABILITY_PRINCIPAL_PAYMENT', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '500' }),
+        act({ date: D0, type: 'BUY', assetId: 'BOND', quantity: '1', unitPrice: '100' }),
+        act({ date: D1, type: 'INTEREST', subtype: 'LIABILITY_INTEREST_ACCRUAL', amount: '10' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'LIABILITY_INTEREST_ACCRUAL', assetId: 'BOND', amount: '0', fee: '4' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'LIABILITY_PRINCIPAL_PAYMENT', amount: '-75' }),
+      ],
+      quotes: { BOND: quotes('SGD', [D0, 100], [D1, 100]) },
+    });
+    expect(line(r, 'asset:BOND').income.toNumber()).toBe(-4);
+    expect(line(r, 'cash:SGD').income.toNumber()).toBe(-10);
+    expect(line(r, 'cash:SGD').netFlows.toNumber()).toBe(-4 - 75);
+    expect(r.total.externalFlows.toNumber()).toBe(-75);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('separates grossIncome from feesAndTaxes across dividends, withholding tax, ADR fees, credit-card interest, and refunds', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000' }),
+        act({ date: D0, type: 'BUY', assetId: 'ADR', quantity: '10', unitPrice: '100' }),
+        act({ date: D1, type: 'DIVIDEND', assetId: 'ADR', amount: '50' }),
+        act({ date: D1, type: 'TAX', assetId: 'ADR', amount: '7.5' }),
+        act({ date: D1, type: 'FEE', assetId: 'ADR', amount: '2.5' }),
+        act({ date: D1, type: 'CREDIT', subtype: 'FEE_REFUND', assetId: 'ADR', amount: '1' }),
+        act({ date: D1, type: 'TAX', amount: '4' }),
+        act({ date: D1, type: 'CREDIT', subtype: 'TAX_REFUND', amount: '1' }),
+        act({ date: D1, type: 'INTEREST', accountType: 'CREDIT_CARD', amount: '6' }),
+      ],
+      quotes: { ADR: quotes('SGD', [D0, 100], [D1, 100]) },
+    });
+    const adr = line(r, 'asset:ADR');
+    expect(adr.grossIncome.toNumber()).toBe(50);
+    expect(adr.feesAndTaxes.toNumber()).toBe(-9);
+    expect(adr.income.toNumber()).toBe(41);
+
+    const cash = line(r, 'cash:SGD');
+    expect(cash.grossIncome.toNumber()).toBe(0);
+    expect(cash.feesAndTaxes.toNumber()).toBe(-9);
+    expect(cash.income.toNumber()).toBe(-9);
+
+    expect(r.total.grossIncome.toNumber()).toBe(50);
+    expect(r.total.feesAndTaxes.toNumber()).toBe(-18);
+    expect(r.total.income.toNumber()).toBe(32);
+  });
+
+  it('classifies liability interest accruals, transfer/conversion fees, DRIP, and non-refund credits into grossIncome vs feesAndTaxes', () => {
+    const r = run({
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '1000' }),
+        act({ date: D0, type: 'BUY', assetId: 'EQ', quantity: '10', unitPrice: '100' }),
+        act({ date: D1, type: 'DIVIDEND', subtype: 'DRIP', assetId: 'EQ', quantity: '1', amount: '100' }),
+        act({ date: D1, type: 'TRANSFER_OUT', assetId: 'EQ', quantity: '2', fee: '3' }),
+        act({ date: D1, type: 'CONVERSION_OUT', assetId: 'EQ', quantity: '2', fee: '2' }),
+        act({ date: D1, type: 'INTEREST', subtype: 'LIABILITY_INTEREST_ACCRUAL', amount: '10' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'LIABILITY_INTEREST_ACCRUAL', assetId: 'EQ', amount: '0', fee: '4' }),
+        act({ date: D1, type: 'ADJUSTMENT', subtype: 'LIABILITY_INTEREST_ACCRUAL', amount: '6' }),
+        act({ date: D1, type: 'CREDIT', subtype: 'REBATE', amount: '8', isExternal: false }),
+      ],
+      quotes: { EQ: quotes('SGD', [D0, 100], [D1, 100]) },
+    });
+    const eq = line(r, 'asset:EQ');
+    expect(eq.grossIncome.toNumber()).toBe(100);
+    expect(eq.feesAndTaxes.toNumber()).toBe(-9); // -3 transfer fee - 2 conversion fee - 4 accrual
+    expect(eq.income.toNumber()).toBe(91);
+
+    const cash = line(r, 'cash:SGD');
+    expect(cash.grossIncome.toNumber()).toBe(8);
+    expect(cash.feesAndTaxes.toNumber()).toBe(-16); // -10 INTEREST accrual - 6 ADJUSTMENT accrual
+    expect(cash.income.toNumber()).toBe(-8);
+
+    expect(r.total.grossIncome.toNumber()).toBe(108);
+    expect(r.total.feesAndTaxes.toNumber()).toBe(-25);
+    expect(r.total.income.toNumber()).toBe(83);
+  });
+});
+
+describe('daily series and per-line metrics', () => {
+  it('emits cumulative daily series matching totals and per-line weight, standalone return, prices, and closed flag', () => {
+    const r = run({
+      end: D2,
+      activities: [
+        act({ date: D0, type: 'DEPOSIT', amount: '10000' }),
+        act({ date: D0, type: 'BUY', assetId: 'A', quantity: '60', unitPrice: '100' }),
+        act({ date: D0, type: 'BUY', assetId: 'B', quantity: '100', unitPrice: '40' }),
+        act({ date: D1, type: 'SELL', assetId: 'B', quantity: '100', unitPrice: '36' }),
+      ],
+      quotes: {
+        A: quotes('SGD', [D0, 100], [D1, 105], [D2, 110]),
+        B: quotes('SGD', [D0, 40], [D1, 36], [D2, 30]),
+      },
+    });
+    expect(r.daily).toHaveLength(3);
+    expect(r.daily[0].gain.toNumber()).toBe(0);
+    expect(r.daily[2].priceEffect.toNumber()).toBe(r.total.priceEffect.toNumber());
+    expect(r.daily[2].fxEffect.toNumber()).toBe(r.total.fxEffect.toNumber());
+    expect(r.daily[2].income.toNumber()).toBe(r.total.income.toNumber());
+    expect(r.daily[2].gain.toNumber()).toBe(r.total.gain.toNumber());
+    expect(r.daily[2].value.toNumber()).toBe(r.total.endValue.toNumber());
+    expect(r.daily[2].externalFlows.toNumber()).toBe(r.total.externalFlows.toNumber());
+
+    const a = line(r, 'asset:A');
+    const b = line(r, 'asset:B');
+    expect(a.closed).toBe(false);
+    expect(b.closed).toBe(true);
+    expect(a.startPrice?.toNumber()).toBe(100);
+    expect(a.endPrice?.toNumber()).toBe(110);
+    expect(a.standaloneReturnPct?.toNumber()).toBeCloseTo((600 / 6150) * 100, 6);
+    expect(b.standaloneReturnPct?.toNumber()).toBeCloseTo(-20, 6);
+    const weightSum = r.lines.reduce((acc, l) => acc + l.averageWeightPct!.toNumber(), 0);
+    expect(weightSum).toBeCloseTo(100, 10);
+
+    const cash = line(r, 'cash:SGD');
+    expect(cash.startPrice).toBeNull();
+    expect(cash.endPrice).toBeNull();
+    expect(cash.closed).toBe(false);
+  });
+
+  it('sets standaloneReturnPct to null for short or zero-average-capital lines and sums weights to 100 across late-entry assets', () => {
+    const start = '2025-01-01';
+    const buyDay = addDays(start, 200);
+    const end = addDays(start, 210);
+    const r = run({
+      start,
+      end,
+      activities: [
+        act({ date: start, type: 'DEPOSIT', amount: '10000' }),
+        act({ date: start, type: 'SELL', subtype: 'SELL_TO_OPEN', assetId: 'SHORT', quantity: '10', unitPrice: '50' }),
+        act({ date: buyDay, type: 'BUY', assetId: 'LATE', quantity: '10', unitPrice: '100' }),
+      ],
+      quotes: {
+        SHORT: quotes('SGD', [start, 50], [end, 45]),
+        LATE: quotes('SGD', [start, 50], [buyDay, 100], [end, 110]),
+      },
+    });
+    expect(line(r, 'asset:SHORT').standaloneReturnPct).toBeNull();
+    const weightSum = r.lines.reduce((acc, l) => acc + l.averageWeightPct!.toNumber(), 0);
+    expect(weightSum).toBeCloseTo(100, 10);
+    expect(r.daily).toHaveLength(211);
   });
 });

@@ -1,10 +1,13 @@
-import type { Asset, ExchangeRateDateQuery, HostAPI, Quote, UnlistenFn } from '@wealthfolio/addon-sdk';
+import type { QueryClient } from '@tanstack/react-query';
+import type { Asset, ExchangeRateDateQuery, Holding, HostAPI, Quote, UnlistenFn } from '@wealthfolio/addon-sdk';
 import { format } from 'date-fns';
 import { activeAssetIds, settlesInAccountCurrency } from './attribution/attribute';
 import { addDays, daysBetween } from './attribution/series';
+import { synthesizeSnapshotActivities, type SnapshotPosition, type SnapshotRecord } from './attribution/snapshots';
 import type { AttributionInput, EngineActivity, PricePoint } from './attribution/types';
 
 const FX_CHUNK = 500;
+const FX_STALE_TIME_MS = 5 * 60_000;
 const IPC_CONCURRENCY = 8;
 const SYNC_TIMEOUT_MS = 120_000;
 const MORNINGSTAR_ID = /^0P[0-9A-Z]{8}$/;
@@ -57,6 +60,32 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return results;
 }
 
+type Limiter = <T>(fn: () => Promise<T>) => Promise<T>;
+
+function createLimiter(limit: number): Limiter {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const drain = () => {
+    while (active < limit && queue.length > 0) {
+      active++;
+      queue.shift()!();
+    }
+  };
+  return (fn) =>
+    new Promise((resolve, reject) => {
+      queue.push(() => {
+        Promise.resolve()
+          .then(fn)
+          .then(resolve, reject)
+          .finally(() => {
+            active--;
+            drain();
+          });
+      });
+      drain();
+    });
+}
+
 const isCashAsset = (id?: string | null) => !id || id.startsWith('$CASH');
 const toIso = (d: Date | string | undefined) => {
   if (!d) return undefined;
@@ -64,15 +93,124 @@ const toIso = (d: Date | string | undefined) => {
   return Number.isNaN(parsed.getTime()) ? String(d) : parsed.toISOString();
 };
 
+export interface AssetMeta {
+  instrumentType?: string | null;
+  kind?: string | null;
+}
+
+export interface PerformanceMetricsSummary {
+  twr: number | null;
+  annualizedTwr: number | null;
+  irr: number | null;
+  annualizedIrr: number | null;
+  volatility: number | null;
+  maxDrawdown: number | null;
+  peakDate: string | null;
+  troughDate: string | null;
+  recoveryDate: string | null;
+}
+
+export type FxRateFetcher = (
+  fromCurrency: string,
+  toCurrency: string,
+  dates: string[],
+) => Promise<Array<{ date: string; rate: number | null; error: string | null }>>;
+
+type FxRateEntry = { rate: number | null; error: string | null };
+type FxRateCache = Record<string, FxRateEntry>;
+
+const hasOwn = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
+
+async function fetchRateChunks(api: HostAPI, pairs: ExchangeRateDateQuery[], limit?: Limiter) {
+  const chunkPairs: ExchangeRateDateQuery[][] = [];
+  for (let i = 0; i < pairs.length; i += FX_CHUNK) chunkPairs.push(pairs.slice(i, i + FX_CHUNK));
+  const run = (chunk: ExchangeRateDateQuery[]) =>
+    limit ? limit(() => api.exchangeRates.getRatesForDates(chunk)) : api.exchangeRates.getRatesForDates(chunk);
+  const results = await mapLimit(chunkPairs, IPC_CONCURRENCY, run);
+  return results.flat();
+}
+
+const sameKey = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && b.every((part, i) => a[i] === part);
+
+/**
+ * Cached per-pair FX rate fetcher keyed under `['portfolio-insights', 'attribution', 'fx', to, from]`
+ * so expanding the date range requests only missing dates while attribution invalidation forces a refetch.
+ * Entries with `rate == null` are never cached so transient errors can retry on the next call.
+ * Shares a single `IPC_CONCURRENCY` limiter across all pairs and chunks issued through this fetcher.
+ */
+export function createFxRateFetcher(api: HostAPI, queryClient: QueryClient): FxRateFetcher {
+  const limit = createLimiter(IPC_CONCURRENCY);
+  const readFreshCache = (key: readonly string[]): FxRateCache | null => {
+    const state = queryClient.getQueryState<FxRateCache>(key);
+    return state?.data != null && !state.isInvalidated && Date.now() - state.dataUpdatedAt < FX_STALE_TIME_MS ? state.data : null;
+  };
+  return async (fromCurrency, toCurrency, dates) => {
+    if (dates.length === 0) return [];
+    const key = ['portfolio-insights', 'attribution', 'fx', toCurrency, fromCurrency] as const;
+    const initialState = queryClient.getQueryState<FxRateCache>(key);
+    const startedInvalidated = Boolean(initialState?.isInvalidated);
+    const cached = readFreshCache(key) ?? {};
+    const missing = [...new Set(dates.filter((d) => !hasOwn(cached, d)))];
+    const fetched = new Map<string, FxRateEntry>();
+    if (missing.length > 0) {
+      const pairs = missing.map((date) => ({ fromCurrency, toCurrency, date }));
+      let invalidated = false;
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (!sameKey(event.query.queryKey, key)) return;
+        // TanStack Query suppresses repeat `invalidate` events while `isInvalidated` is already true,
+        // so also discard writes when an already-invalidated fetch is overtaken by a newer success write.
+        if (
+          (event.type === 'updated' && (event.action.type === 'invalidate' || (startedInvalidated && event.action.type === 'success'))) ||
+          event.type === 'removed'
+        ) {
+          invalidated = true;
+        }
+      });
+      let rows;
+      try {
+        rows = await fetchRateChunks(api, pairs, limit);
+      } finally {
+        unsubscribe();
+      }
+      const cacheUpdates: FxRateCache = {};
+      let hasUpdates = false;
+      for (const r of rows) {
+        const entry: FxRateEntry = { rate: r.rate, error: r.error };
+        fetched.set(r.date, entry);
+        if (r.rate != null) {
+          cacheUpdates[r.date] = entry;
+          hasUpdates = true;
+        }
+      }
+      if (hasUpdates && !invalidated) {
+        const latest = readFreshCache(key) ?? {};
+        queryClient.setQueryData<FxRateCache>(key, { ...latest, ...cacheUpdates });
+      }
+    }
+    return dates.map((date) => {
+      const entry = fetched.get(date) ?? (hasOwn(cached, date) ? cached[date] : { rate: null, error: null });
+      return { date, rate: entry.rate, error: entry.error };
+    });
+  };
+}
+
 interface LoadedInput {
   input: AttributionInput;
-  /** HOLDINGS-mode accounts have no trade history, so they are left out. */
+  /** HOLDINGS-mode accounts left out (all when disabled, or those with no snapshots on or before end). */
   excludedAccounts: string[];
+  /** HOLDINGS-mode accounts included via periodic snapshots. */
+  approximateAccounts: string[];
   /** Accounts the report covers. */
   accountIds: string[];
   warnings: string[];
   /** Display label per asset id. */
   names: Record<string, string>;
+  /** Full asset name when non-empty and different from `names[assetId]`. */
+  fullNames: Record<string, string>;
+  /** Asset metadata merged with any snapshot-only assets fetched during this load. */
+  assetMeta: Record<string, AssetMeta>;
+  /** Wealthfolio's performance summary over the same accounts and dates. */
+  performance: PerformanceMetricsSummary | null;
   /** Wealthfolio's TWR over the same accounts and dates. */
   twr: number | null;
 }
@@ -91,14 +229,18 @@ export async function loadBase(api: HostAPI) {
     ),
   ];
   const multipliers: Record<string, string> = {};
+  const assetMeta: Record<string, AssetMeta> = {};
   const profileErrors: Record<string, string> = {};
   await mapLimit(assetIds, IPC_CONCURRENCY, (id) =>
     api.assets.getProfile(id).then(
-      (asset) => void (multipliers[id] = contractMultiplier(asset)),
+      (asset) => {
+        multipliers[id] = contractMultiplier(asset);
+        assetMeta[id] = { instrumentType: asset.instrumentType ?? null, kind: asset.kind ?? null };
+      },
       (e) => void (profileErrors[id] = `Asset profile for ${id} unavailable (${e}); valued at 1 unit per contract`),
     ),
   );
-  return { settings, accounts, activities, multipliers, profileErrors };
+  return { settings, accounts, activities, multipliers, assetMeta, profileErrors };
 }
 
 /** Mirrors Wealthfolio's `contract_multiplier_from_asset_metadata` (core/src/assets/assets_model.rs). */
@@ -111,24 +253,69 @@ function contractMultiplier(asset: Asset): string {
   return explicit != null && n > 0 ? String(explicit) : isOption ? '100' : '1';
 }
 
+function recordAssetName(
+  names: Record<string, string>,
+  fullNames: Record<string, string>,
+  assetId: string,
+  rawSymbol: string,
+  rawName?: string | null,
+) {
+  // Funds often have a Morningstar id (e.g. 0P0001AF7U) as their symbol; their name reads better.
+  const symbol = MORNINGSTAR_ID.test(rawSymbol) ? '' : rawSymbol;
+  names[assetId] = symbol || rawName || rawSymbol || assetId;
+  if (rawName && rawName !== names[assetId]) fullNames[assetId] = rawName;
+}
+
+function selectSnapshotDates(dates: string[], start: string | null, end: string): string[] {
+  const filtered = [...new Set(dates.filter((d) => d <= end))].sort();
+  if (start === null) return filtered;
+  const beforeOrAt = filtered.filter((d) => d <= start);
+  const opening = beforeOrAt[beforeOrAt.length - 1];
+  const after = filtered.filter((d) => d > start);
+  return opening ? [opening, ...after] : after;
+}
+
+function mapHoldingToPosition(h: Holding): SnapshotPosition | null {
+  if (h.holdingType === 'security') {
+    return {
+      kind: 'security',
+      assetId: h.instrument?.id ?? h.id,
+      currency: h.localCurrency,
+      quantity: String(h.quantity),
+    };
+  }
+  if (h.holdingType === 'cash') {
+    return {
+      kind: 'cash',
+      currency: h.localCurrency,
+      quantity: String(h.quantity),
+    };
+  }
+  return null;
+}
+
 /** `start: null` means since inception (the day before the first activity). */
 export async function loadAttributionInput(
   api: HostAPI,
   base: BaseData,
-  opts: { accountId?: string; start: string | null; end: string },
+  opts: { accountId?: string; accountIds?: string[]; start: string | null; end: string; includeHoldingsAccounts?: boolean },
   getHistory: (assetId: string) => Promise<Quote[]>,
+  getFxRates?: FxRateFetcher,
 ): Promise<LoadedInput> {
   const { settings, accounts } = base;
-  const rawActivities = opts.accountId ? base.activities.filter((a) => a.accountId === opts.accountId) : base.activities;
+  const includeHoldingsAccounts = opts.includeHoldingsAccounts ?? false;
+  const selectedIds =
+    opts.accountIds && opts.accountIds.length > 0 ? new Set(opts.accountIds) : opts.accountId ? new Set([opts.accountId]) : null;
+  const inScope = (id: string) => !selectedIds || selectedIds.has(id);
+  const rawActivities = selectedIds ? base.activities.filter((a) => selectedIds.has(a.accountId)) : base.activities;
   const baseCurrency = settings.baseCurrency;
-  const excluded = accounts.filter((a) => a.trackingMode === 'HOLDINGS' && (!opts.accountId || a.id === opts.accountId));
-  const excludedIds = new Set(excluded.map((a) => a.id));
+  const holdingsAccounts = accounts.filter((a) => a.trackingMode === 'HOLDINGS' && inScope(a.id));
+  const holdingsIds = new Set(holdingsAccounts.map((a) => a.id));
   const accountById = new Map(accounts.map((a) => [a.id, a]));
-  const accountIds = accounts.filter((a) => (!opts.accountId || a.id === opts.accountId) && !excludedIds.has(a.id)).map((a) => a.id);
 
   const toDay = makeDayFormatter(settings.timezone, (msg) => api.logger.warn(msg));
   const activities: EngineActivity[] = rawActivities
-    .filter((a) => !excludedIds.has(a.accountId) && (a.status == null || a.status === 'POSTED'))
+    .filter((a) => !holdingsIds.has(a.accountId) && (a.status == null || a.status === 'POSTED'))
     .map((a) => {
       const flowMeta = a.metadata?.flow as { is_external?: unknown } | undefined;
       const isExternal = typeof flowMeta?.is_external === 'boolean' ? flowMeta.is_external : undefined;
@@ -143,6 +330,7 @@ export async function loadAttributionInput(
         fee: a.fee,
         tax: a.tax,
         currency: a.currency,
+        accountId: a.accountId,
         accountCurrency: a.accountCurrency,
         accountType: accountById.get(a.accountId)?.accountType,
         isExternal,
@@ -155,31 +343,125 @@ export async function loadAttributionInput(
     .filter((a) => a.date <= opts.end);
 
   const names: Record<string, string> = {};
+  const fullNames: Record<string, string> = {};
   for (const a of rawActivities) {
     if (isCashAsset(a.assetId)) continue;
-    // Funds often have a Morningstar id (e.g. 0P0001AF7U) as their symbol; their name reads better.
-    const symbol = MORNINGSTAR_ID.test(a.assetSymbol) ? '' : a.assetSymbol;
-    names[a.assetId] = symbol || a.assetName || a.assetSymbol || a.assetId;
+    recordAssetName(names, fullNames, a.assetId, a.assetSymbol, a.assetName);
   }
+
+  const warnings = new Set<string>();
+  const excludedAccounts: string[] = [];
+  const approximateAccounts: string[] = [];
+  const includedHoldingsIds = new Set<string>();
+  let multipliers = base.multipliers;
+  let assetMeta = base.assetMeta;
+  let profileErrors = base.profileErrors;
+
+  if (includeHoldingsAccounts && holdingsAccounts.length > 0) {
+    const infosByAccount = await mapLimit(holdingsAccounts, IPC_CONCURRENCY, (account) =>
+      api.snapshots.getAll(account.id, undefined, opts.end),
+    );
+    const fetchPairs: Array<{ accountId: string; date: string }> = [];
+    holdingsAccounts.forEach((account, i) => {
+      const dates = selectSnapshotDates(
+        infosByAccount[i].map((info) => info.snapshotDate),
+        opts.start,
+        opts.end,
+      );
+      for (const date of dates) fetchPairs.push({ accountId: account.id, date });
+    });
+    const holdingsByPair = await mapLimit(fetchPairs, IPC_CONCURRENCY, ({ accountId, date }) => api.snapshots.getByDate(accountId, date));
+    const recordsByAccount = new Map<string, SnapshotRecord[]>();
+    const holdingsByAccount = new Map<string, Holding[]>();
+    fetchPairs.forEach(({ accountId, date }, i) => {
+      const holdings = holdingsByPair[i];
+      const positions = holdings.flatMap((h) => {
+        const p = mapHoldingToPosition(h);
+        return p ? [p] : [];
+      });
+      const records = recordsByAccount.get(accountId) ?? [];
+      records.push({ date, positions });
+      recordsByAccount.set(accountId, records);
+      const rawHoldings = holdingsByAccount.get(accountId) ?? [];
+      rawHoldings.push(...holdings);
+      holdingsByAccount.set(accountId, rawHoldings);
+    });
+
+    const snapshotAssetIds = new Set<string>();
+    for (const account of holdingsAccounts) {
+      const syn = synthesizeSnapshotActivities(account.id, account.name, recordsByAccount.get(account.id) ?? [], opts.start, opts.end);
+      if (syn.warning) warnings.add(syn.warning);
+      if (!syn.included) {
+        excludedAccounts.push(account.name);
+        continue;
+      }
+      includedHoldingsIds.add(account.id);
+      approximateAccounts.push(account.name);
+      activities.push(...syn.activities);
+      for (const h of holdingsByAccount.get(account.id) ?? []) {
+        if (h.holdingType !== 'security') continue;
+        const assetId = (h.instrument?.id ?? h.id).trim();
+        if (!assetId) continue;
+        if (!hasOwn(names, assetId)) {
+          recordAssetName(names, fullNames, assetId, h.instrument?.symbol ?? '', h.instrument?.name);
+        }
+        snapshotAssetIds.add(assetId);
+      }
+    }
+
+    const snapshotOnlyIds = [...snapshotAssetIds].filter((id) => !hasOwn(base.multipliers, id));
+    if (snapshotOnlyIds.length > 0) {
+      const nextMultipliers = { ...base.multipliers };
+      const nextAssetMeta = { ...base.assetMeta };
+      const nextProfileErrors = { ...base.profileErrors };
+      await mapLimit(snapshotOnlyIds, IPC_CONCURRENCY, (id) =>
+        api.assets.getProfile(id).then(
+          (asset) => {
+            nextMultipliers[id] = contractMultiplier(asset);
+            nextAssetMeta[id] = { instrumentType: asset.instrumentType ?? null, kind: asset.kind ?? null };
+            delete nextProfileErrors[id];
+          },
+          (e) => {
+            nextProfileErrors[id] = `Asset profile for ${id} unavailable (${e}); valued at 1 unit per contract`;
+          },
+        ),
+      );
+      multipliers = nextMultipliers;
+      assetMeta = nextAssetMeta;
+      profileErrors = nextProfileErrors;
+    }
+  } else {
+    excludedAccounts.push(...holdingsAccounts.map((a) => a.name));
+  }
+
+  const accountIds = accounts.filter((a) => inScope(a.id) && (!holdingsIds.has(a.id) || includedHoldingsIds.has(a.id))).map((a) => a.id);
 
   const firstDay = activities.reduce((m, a) => (a.date < m ? a.date : m), opts.end);
   const start = opts.start ?? addDays(firstDay, -1);
 
-  // Started now so it overlaps the quote and FX requests; loadTwr never rejects.
-  const twr = loadTwr(api, accountIds, start, opts.end);
+  // Started now so it overlaps the quote and FX requests; loadPerformance never rejects.
+  const performancePromise = loadPerformance(api, accountIds, start, opts.end);
 
-  const assetIds = activeAssetIds(activities, start, opts.end, base.multipliers);
+  const assetIds = activeAssetIds(activities, start, opts.end, multipliers);
   const days = daysBetween(start, opts.end);
-  const warnings = new Set<string>();
-  for (const id of assetIds) if (base.profileErrors[id]) warnings.add(base.profileErrors[id]);
+  for (const id of assetIds) if (profileErrors[id]) warnings.add(profileErrors[id]);
   const fxToBase: Record<string, PricePoint[]> = {};
   const fetchRates = async (currencies: Set<string>) => {
     currencies.delete(baseCurrency);
+    if (getFxRates) {
+      const list = [...currencies];
+      const byCurrency = await mapLimit(list, IPC_CONCURRENCY, (c) => getFxRates(c, baseCurrency, days));
+      list.forEach((c, i) => {
+        for (const r of byCurrency[i]) {
+          if (r.rate == null) warnings.add(`FX ${c}/${baseCurrency}: ${r.error ?? 'no rate'}`);
+          else (fxToBase[c] ??= []).push({ date: r.date, value: r.rate });
+        }
+      });
+      return;
+    }
     const pairs = [...currencies].flatMap((c) => days.map((date) => ({ fromCurrency: c, toCurrency: baseCurrency, date })));
-    const chunkPairs: ExchangeRateDateQuery[][] = [];
-    for (let i = 0; i < pairs.length; i += FX_CHUNK) chunkPairs.push(pairs.slice(i, i + FX_CHUNK));
-    const results = await mapLimit(chunkPairs, IPC_CONCURRENCY, (chunk) => api.exchangeRates.getRatesForDates(chunk));
-    for (const r of results.flat()) {
+    const rows = await fetchRateChunks(api, pairs);
+    for (const r of rows) {
       if (r.rate == null) warnings.add(`FX ${r.fromCurrency}/${r.toCurrency}: ${r.error ?? 'no rate'}`);
       else (fxToBase[r.fromCurrency] ??= []).push({ date: r.date, value: r.rate });
     }
@@ -212,22 +494,32 @@ export async function loadAttributionInput(
     ),
   );
 
+  const performance = await performancePromise;
   return {
-    input: { baseCurrency, start, end: opts.end, activities, quotes, fxToBase, multipliers: base.multipliers },
-    excludedAccounts: excluded.map((a) => a.name),
+    input: { baseCurrency, start, end: opts.end, activities, quotes, fxToBase, multipliers },
+    excludedAccounts,
+    approximateAccounts,
     accountIds,
     warnings: [...warnings],
     names,
-    twr: await twr,
+    fullNames,
+    assetMeta,
+    performance,
+    twr: performance?.twr ?? null,
   };
 }
 
 /**
- * Wealthfolio's own TWR over the same accounts; null if the host can't compute it.
+ * Wealthfolio's own performance summary over the same accounts; null if the host can't compute it.
  * Several accounts need the host's account-scope `filter`, which the bridge forwards but the
  * SDK type doesn't declare (the old "TOTAL" pseudo-account id no longer works).
  */
-export async function loadTwr(api: HostAPI, accountIds: string[], start: string, end: string): Promise<number | null> {
+export async function loadPerformance(
+  api: HostAPI,
+  accountIds: string[],
+  start: string,
+  end: string,
+): Promise<PerformanceMetricsSummary | null> {
   if (accountIds.length === 0) return null;
   const args =
     accountIds.length === 1
@@ -241,30 +533,48 @@ export async function loadTwr(api: HostAPI, accountIds: string[], start: string,
         };
   try {
     const r = await api.performance.calculateSummary(args);
-    return r.returns.twr ?? null;
+    return {
+      twr: r.returns?.twr ?? null,
+      annualizedTwr: r.returns?.annualizedTwr ?? null,
+      irr: r.returns?.irr ?? null,
+      annualizedIrr: r.returns?.annualizedIrr ?? null,
+      volatility: r.risk?.volatility ?? null,
+      maxDrawdown: r.risk?.maxDrawdown ?? null,
+      peakDate: r.risk?.peakDate ?? null,
+      troughDate: r.risk?.troughDate ?? null,
+      recoveryDate: r.risk?.recoveryDate ?? null,
+    };
   } catch (e) {
     api.logger.warn(`TWR unavailable for ${accountIds.join(', ')}: ${String(e)}`);
     return null;
   }
 }
 
+/** Wealthfolio's own TWR over the same accounts; null if the host can't compute it. */
+export async function loadTwr(api: HostAPI, accountIds: string[], start: string, end: string): Promise<number | null> {
+  return (await loadPerformance(api, accountIds, start, end))?.twr ?? null;
+}
+
 const makeAbortError = () => Object.assign(new Error('Price re-sync cancelled'), { name: 'AbortError' });
 
+const safeUnlisten = (u: UnlistenFn) => {
+  try {
+    u();
+  } catch {
+    // Ignore listener teardown errors so remaining unlisteners and settlement still run.
+  }
+};
+
 /**
- * Re-download an asset's quote history. `market.sync` only queues a background job on the
- * host, so wait for Wealthfolio's portfolio-update event before reporting completion.
+ * Re-download quote history for one or more assets. `market.sync` only queues a background job on
+ * the host, so wait for Wealthfolio's portfolio-update event before reporting completion.
  */
-export async function resyncPrices(api: HostAPI, assetId: string, signal?: AbortSignal): Promise<void> {
+export async function resyncPrices(api: HostAPI, assetIds: string | string[], signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw makeAbortError();
+  const ids = [...new Set((Array.isArray(assetIds) ? assetIds : [assetIds]).map((id) => id.trim()).filter(Boolean))];
+  if (ids.length === 0) return;
   let settled = false;
   const unlisteners: UnlistenFn[] = [];
-  const safeUnlisten = (u: UnlistenFn) => {
-    try {
-      u();
-    } catch {
-      // Ignore listener teardown errors so remaining unlisteners and settlement still run.
-    }
-  };
   const cleanup = () => {
     for (const u of unlisteners.splice(0)) safeUnlisten(u);
   };
@@ -293,8 +603,43 @@ export async function resyncPrices(api: HostAPI, assetId: string, signal?: Abort
     ])
       .then(() => {
         if (settled) return;
-        return api.market.sync([assetId], true);
+        return api.market.sync(ids, true);
       })
       .catch((e: unknown) => finish(() => reject(e)));
   });
+}
+
+/**
+ * Subscribe passively to Wealthfolio's `portfolio:update-complete` event, skipping notifications
+ * while `isSuppressed()` is true (e.g., during our own active `resyncPrices` mutation).
+ * Returns an idempotent teardown function that safely handles late subscription resolution and errors.
+ */
+export function subscribePortfolioUpdates(api: HostAPI, onUpdate: () => void, isSuppressed: () => boolean): () => void {
+  let disposed = false;
+  let unlisten: UnlistenFn | undefined;
+  try {
+    Promise.resolve(
+      api.events.portfolio.onUpdateComplete(() => {
+        if (!disposed && !isSuppressed()) onUpdate();
+      }),
+    ).then(
+      (u) => {
+        if (disposed) safeUnlisten(u);
+        else unlisten = u;
+      },
+      () => {
+        // Ignore host subscription failure so unmount/teardown cannot leak an unhandled rejection.
+      },
+    );
+  } catch {
+    // Ignore synchronous host subscription errors.
+  }
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    if (unlisten) {
+      safeUnlisten(unlisten);
+      unlisten = undefined;
+    }
+  };
 }

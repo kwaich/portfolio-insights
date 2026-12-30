@@ -1,6 +1,16 @@
 import Decimal from 'decimal.js';
 import { daysBetween, diffDays, fillDaily } from './series';
-import type { AttributionInput, AttributionResult, Components, EngineActivity, Gap, LineResult, PricePoint } from './types';
+import type {
+  AttributionInput,
+  AttributionResult,
+  Components,
+  DailyPoint,
+  EngineActivity,
+  Gap,
+  LineResult,
+  PortfolioDailyPoint,
+  PricePoint,
+} from './types';
 
 /** Max |residual| in base currency for a reconciliation to pass. */
 const TOLERANCE = new Decimal('0.01');
@@ -18,6 +28,7 @@ interface Ev {
   amount?: Decimal;
   ccy: string;
   external?: boolean;
+  incomeCategory?: 'gross' | 'feeTax';
 }
 
 interface Line {
@@ -28,7 +39,7 @@ interface Line {
   tradePrices: PricePoint[];
 }
 
-const INBOUND = new Set(['DEPOSIT', 'TRANSFER_IN']);
+const INBOUND = new Set(['DEPOSIT', 'TRANSFER_IN', 'CONVERSION_IN']);
 const BUY_CLOSE_SUBTYPES = new Set([
   'BTC',
   'BUY_TO_CLOSE',
@@ -54,11 +65,7 @@ const OPTION_CLOSE_SUBTYPES = new Set(['OPTION_EXPIRY', 'OPTION_EXPIRE', 'OPTION
 const isReinvestedIncome = (type: string, subtype?: string) =>
   (type === 'DIVIDEND' && (subtype === 'DRIP' || subtype === 'DIVIDEND_IN_KIND')) || (type === 'INTEREST' && subtype === 'STAKING_REWARD');
 
-const isOptionClose = (type: string, subtype: string | undefined, amount: Decimal) =>
-  type === 'ADJUSTMENT' &&
-  (subtype === 'OPTION_EXPIRY' ||
-    subtype === 'OPTION_EXPIRE' ||
-    ((subtype === 'OPTION_EXERCISE' || subtype === 'OPTION_ASSIGNMENT') && amount.isZero()));
+const isOptionSettlement = (type: string, subtype?: string) => type === 'ADJUSTMENT' && !!subtype && OPTION_CLOSE_SUBTYPES.has(subtype);
 
 // Mirrors Wealthfolio's `same_instant_rank` (normalize.rs): splits -> openings/inflows ->
 // mid-lifecycle adjustments -> outflows/sells -> option closures (so even unmarked same-day
@@ -74,6 +81,7 @@ function sameInstantRank(a: EngineActivity): number {
     case 'CREDIT':
     case 'INTEREST':
     case 'TRANSFER_IN':
+    case 'CONVERSION_IN':
       return 1;
     case 'BUY':
       return subtype && BUY_CLOSE_SUBTYPES.has(subtype) ? 3 : 1;
@@ -81,6 +89,7 @@ function sameInstantRank(a: EngineActivity): number {
       return subtype && SELL_OPEN_SUBTYPES.has(subtype) ? 1 : 3;
     case 'ADJUSTMENT':
       return subtype && OPTION_CLOSE_SUBTYPES.has(subtype) ? 4 : 2;
+    case 'CONVERSION_OUT':
     default:
       return 3;
   }
@@ -144,14 +153,21 @@ export function activeAssetIds(activities: EngineActivity[], start: string, end:
     const f = splitFactorOf(splits, a.assetId, a.date);
     const held = openingQty.get(a.assetId) ?? ZERO;
     const subtype = normSubtype(a.subtype);
-    const amount = num(a.amount).abs();
     let dq = ZERO;
     if (a.type === 'BUY') dq = q.times(f);
     else if (a.type === 'SELL') dq = q.times(f).neg();
     else if (isReinvestedIncome(a.type, subtype) && q.gt(0)) dq = q.times(f);
-    else if ((a.type === 'DEPOSIT' || a.type === 'WITHDRAWAL' || a.type === 'TRANSFER_IN' || a.type === 'TRANSFER_OUT') && !q.isZero()) {
+    else if (
+      (a.type === 'DEPOSIT' ||
+        a.type === 'WITHDRAWAL' ||
+        a.type === 'TRANSFER_IN' ||
+        a.type === 'TRANSFER_OUT' ||
+        a.type === 'CONVERSION_IN' ||
+        a.type === 'CONVERSION_OUT') &&
+      !q.isZero()
+    ) {
       dq = q.times(f).times(INBOUND.has(a.type) ? 1 : -1);
-    } else if (isOptionClose(a.type, subtype, amount)) {
+    } else if (isOptionSettlement(a.type, subtype) && !held.isZero()) {
       const expired = Decimal.min(!q.isZero() ? q.times(f) : held.abs(), held.abs());
       dq = expired.times(-held.s);
     }
@@ -340,7 +356,7 @@ export function attribute(input: AttributionInput): AttributionResult {
           const asset = getAsset()!;
           const f = splitFactor(asset.id, a.date);
           const net = amount.gt(0) ? amount : p.gt(0) ? q.times(p).minus(costs) : undefined;
-          add(asset, { dq: q.times(f), kind: 'income', amount: net });
+          add(asset, { dq: q.times(f), kind: 'income', amount: net, incomeCategory: 'gross' });
           if (ccy === asset.currency) {
             if (p.gt(0)) asset.tradePrices.push({ date: a.date, value: p.div(f).toString() });
             else if (net?.gt(0)) asset.tradePrices.push({ date: a.date, value: net.div(q.times(f)).toString() });
@@ -354,32 +370,40 @@ export function attribute(input: AttributionInput): AttributionResult {
           add(cash(), { dq: net, kind: 'flow', amount: net });
           return;
         }
-        const isCost = a.type === 'FEE' || a.type === 'TAX' || (a.type === 'INTEREST' && a.accountType === 'CREDIT_CARD');
+        const isCost =
+          a.type === 'FEE' ||
+          a.type === 'TAX' ||
+          (a.type === 'INTEREST' && (a.accountType === 'CREDIT_CARD' || subtype === 'LIABILITY_INTEREST_ACCRUAL'));
+        const isFeeTax = isCost || (a.type === 'CREDIT' && (subtype === 'FEE_REFUND' || subtype === 'TAX_REFUND'));
+        const incomeCategory = isFeeTax ? 'feeTax' : 'gross';
         const net = isCost ? (amount.isZero() ? costs : amount).neg() : finalCash(q.times(p).minus(costs));
         if (a.assetId) {
           const asset = getAsset()!;
           // Paid out of the holding into cash: income for the holding, an internal flow for cash.
-          add(asset, { dq: ZERO, kind: 'income', amount: net });
+          add(asset, { dq: ZERO, kind: 'income', amount: net, incomeCategory });
           add(cash(), { dq: net, kind: 'flow', amount: net });
         } else {
-          add(cash(), { dq: net, kind: 'income', amount: net });
+          add(cash(), { dq: net, kind: 'income', amount: net, incomeCategory });
         }
         return;
       }
       case 'DEPOSIT':
       case 'WITHDRAWAL':
       case 'TRANSFER_IN':
-      case 'TRANSFER_OUT': {
-        // Transfers stay marked `external: true`: matching same-day legs across tracked accounts cancel
-        // to zero in `externalFlows`, while single-account views, excluded HOLDINGS counterparties, and
-        // multi-day settlements need `external: true` to reconcile (`ActivityDetails` omits `sourceGroupId`).
+      case 'TRANSFER_OUT':
+      case 'CONVERSION_IN':
+      case 'CONVERSION_OUT': {
+        // Transfers and conversions stay marked `external: true`: matching same-day legs across tracked
+        // accounts cancel to zero in `externalFlows`, while single-account views, excluded HOLDINGS
+        // counterparties, FX/swap spreads, and multi-day settlements need `external: true` to reconcile
+        // (`ActivityDetails` omits `sourceGroupId`).
         const sign = INBOUND.has(a.type) ? 1 : -1;
         if (a.assetId && !q.isZero()) {
           const asset = getAsset()!;
           add(asset, { dq: q.times(splitFactor(asset.id, a.date)).times(sign), kind: 'flow', external: true });
           const fee = num(a.fee).abs();
           if (fee.gt(0)) {
-            add(asset, { dq: ZERO, kind: 'income', amount: fee.neg() });
+            add(asset, { dq: ZERO, kind: 'income', amount: fee.neg(), incomeCategory: 'feeTax' });
             add(cash(), { dq: fee.neg(), kind: 'flow', amount: fee.neg() });
           }
           return;
@@ -391,14 +415,45 @@ export function attribute(input: AttributionInput): AttributionResult {
       case 'SPLIT':
         return;
       case 'ADJUSTMENT':
-        if (a.assetId && isOptionClose(a.type, subtype, amount)) {
+        if (subtype === 'RETURN_OF_CAPITAL' && a.assetId) {
           const asset = getAsset()!;
-          // Like Wealthfolio: the position (long or short) shrinks toward zero with no proceeds,
-          // so the value lost at expiry/zero-cash exercise lands in the price effect.
+          const net = finalCash(q.times(p).minus(costs));
+          add(asset, { dq: ZERO, kind: 'flow', amount: net.neg() });
+          add(cash(), { dq: net, kind: 'flow', amount: net });
+          return;
+        }
+        if (subtype === 'NOTIONAL_DISTRIBUTION') return;
+        if (subtype === 'LIABILITY_INTEREST_ACCRUAL') {
+          const net = (amount.isZero() ? costs : amount).neg();
+          if (a.assetId) {
+            const asset = getAsset()!;
+            add(asset, { dq: ZERO, kind: 'income', amount: net, incomeCategory: 'feeTax' });
+            add(cash(), { dq: net, kind: 'flow', amount: net });
+          } else {
+            add(cash(), { dq: net, kind: 'income', amount: net, incomeCategory: 'feeTax' });
+          }
+          return;
+        }
+        if (subtype === 'LIABILITY_PRINCIPAL_PAYMENT') {
+          const value = rawAmount.lt(0) ? rawAmount : amount.neg();
+          add(cash(), { dq: value, kind: 'flow', amount: value, external: true });
+          return;
+        }
+        if (a.assetId && isOptionSettlement(a.type, subtype)) {
+          const asset = getAsset()!;
+          // Like Wealthfolio: the position (long or short) shrinks toward zero; expiry and
+          // zero-cash exercise/assignment realize no proceeds, while cash-settled ones move cash.
           const held = sum(asset.events.map((e) => e.dq));
           const expired = Decimal.min(!q.isZero() ? q.times(splitFactor(asset.id, a.date)) : held.abs(), held.abs());
-          if (costs.gt(0)) warnings.push(`Ignored fee/tax on ${subtype} adjustment for ${asset.id} on ${a.date}`);
-          add(asset, { dq: expired.times(-held.s), kind: 'flow', amount: ZERO });
+          const dq = held.isZero() ? ZERO : expired.times(-held.s);
+          if (amount.gt(0) && (subtype === 'OPTION_EXERCISE' || subtype === 'OPTION_ASSIGNMENT')) {
+            const cashSigned = rawAmount.lt(0) ? rawAmount : held.gt(0) ? amount : amount.neg();
+            add(asset, { dq, kind: 'flow', amount: cashSigned.neg() });
+            add(cash(), { dq: cashSigned, kind: 'flow', amount: cashSigned });
+          } else {
+            if (costs.gt(0)) warnings.push(`Ignored fee/tax on ${subtype} adjustment for ${asset.id} on ${a.date}`);
+            add(asset, { dq, kind: 'flow', amount: ZERO });
+          }
           return;
         }
       // falls through: other adjustments are not modelled
@@ -421,8 +476,12 @@ export function attribute(input: AttributionInput): AttributionResult {
 
   // ponytail: Decimal maths per line per calendar day; fine for a few years × tens of holdings.
   const capital = Array<Decimal>(n).fill(ZERO); // end-of-day portfolio value
+  const dailyPrice = Array<Decimal>(n).fill(ZERO);
+  const dailyFx = Array<Decimal>(n).fill(ZERO);
+  const dailyIncome = Array<Decimal>(n).fill(ZERO);
+  const dailyExternalFlows = Array<Decimal>(n).fill(ZERO); // per-day external flows so skipped lines never drop them
   let externalFlows = ZERO;
-  const raw: (Omit<LineResult, 'contributionPp' | 'pricePp' | 'fxPp' | 'incomePp'> & { paidOut: Decimal })[] = [];
+  const raw: (Omit<LineResult, 'contributionPp' | 'pricePp' | 'fxPp' | 'incomePp' | 'averageWeightPct'> & { paidOut: Decimal })[] = [];
 
   for (const [key, l] of lines) {
     let q = ZERO;
@@ -439,6 +498,8 @@ export function attribute(input: AttributionInput): AttributionResult {
     const X = fx(l.currency).values;
     let P = ones;
     let gaps: Gap[] = [];
+    let startPrice: Decimal | null = null;
+    let endPrice: Decimal | null = null;
     if (l.kind === 'asset') {
       const quoted = fillDaily(splitAdjusted(input.quotes[l.id]?.points ?? [], splits.get(l.id) ?? []), days);
       const filled = quoted ?? fillDaily(l.tradePrices, days);
@@ -446,20 +507,30 @@ export function attribute(input: AttributionInput): AttributionResult {
       if (!filled) warnings.push(`No prices for ${l.id}; valued at 0`);
       P = filled?.values ?? Array<Decimal>(n).fill(ZERO);
       gaps = filled?.gaps ?? [];
+      startPrice = filled ? P[0] : null;
+      endPrice = filled ? P[n - 1] : null;
     }
 
     const held = Array<boolean>(n).fill(false); // end-of-day quantity ≠ 0
     held[0] = !q.isZero();
     const startValue = q.times(P[0]).times(X[0]);
     capital[0] = capital[0].plus(startValue);
+    let prevVal = startValue;
+    let lineCapitalSum = ZERO;
+    const lineDaily: DailyPoint[] = [{ date: days[0], priceEffect: ZERO, fxEffect: ZERO, income: ZERO, gain: ZERO, value: startValue }];
     let priceEffect = ZERO,
       fxEffect = ZERO,
       netFlows = ZERO,
       income = ZERO,
+      grossIncome = ZERO,
+      feesAndTaxes = ZERO,
       paidOut = ZERO;
     for (let i = 1; i < n; i++) {
-      priceEffect = priceEffect.plus(q.times(P[i].minus(P[i - 1])).times(X[i]));
-      fxEffect = fxEffect.plus(q.times(P[i - 1]).times(X[i].minus(X[i - 1])));
+      lineCapitalSum = lineCapitalSum.plus(prevVal);
+      if (!q.isZero()) {
+        priceEffect = priceEffect.plus(q.times(P[i].minus(P[i - 1])).times(X[i]));
+        fxEffect = fxEffect.plus(q.times(P[i - 1]).times(X[i].minus(X[i - 1])));
+      }
       for (const ev of byDay.get(i) ?? []) {
         const atClose = ev.dq.times(P[i]).times(X[i]);
         const v = ev.amount ? ev.amount.times(fx(ev.ccy).values[i]) : atClose;
@@ -467,13 +538,28 @@ export function attribute(input: AttributionInput): AttributionResult {
         if (ev.kind === 'flow') netFlows = netFlows.plus(v);
         else {
           income = income.plus(v);
+          if (ev.incomeCategory === 'feeTax') feesAndTaxes = feesAndTaxes.plus(v);
+          else grossIncome = grossIncome.plus(v);
           if (ev.dq.isZero()) paidOut = paidOut.plus(v);
         }
-        if (ev.external) externalFlows = externalFlows.plus(v);
+        if (ev.external) {
+          externalFlows = externalFlows.plus(v);
+          dailyExternalFlows[i] = dailyExternalFlows[i].plus(v);
+        }
         q = q.plus(ev.dq);
       }
-      capital[i] = capital[i].plus(q.times(P[i]).times(X[i]));
+      const val = q.isZero() ? ZERO : q.times(P[i]).times(X[i]);
+      capital[i] = capital[i].plus(val);
       held[i] = !q.isZero();
+      prevVal = val;
+      lineDaily.push({
+        date: days[i],
+        priceEffect,
+        fxEffect,
+        income,
+        gain: priceEffect.plus(fxEffect).plus(income),
+        value: val,
+      });
     }
     // A stale price only matters on days the holding is actually held.
     gaps = gaps.filter((g) => {
@@ -484,7 +570,13 @@ export function attribute(input: AttributionInput): AttributionResult {
     const endValue = q.times(P[n - 1]).times(X[n - 1]);
     const gain = priceEffect.plus(fxEffect).plus(income);
     const residual = gain.minus(endValue.minus(startValue).minus(netFlows).plus(paidOut));
-    if ([startValue, endValue, netFlows, income, gain].every((d) => d.isZero())) continue;
+    if ([startValue, endValue, netFlows, income, grossIncome, feesAndTaxes, gain].every((d) => d.isZero())) continue;
+    for (let i = 1; i < n; i++) {
+      dailyPrice[i] = dailyPrice[i].plus(lineDaily[i].priceEffect);
+      dailyFx[i] = dailyFx[i].plus(lineDaily[i].fxEffect);
+      dailyIncome[i] = dailyIncome[i].plus(lineDaily[i].income);
+    }
+    const lineAvgCap = n > 1 ? lineCapitalSum.div(n - 1) : ZERO;
     raw.push({
       key,
       kind: l.kind,
@@ -495,12 +587,20 @@ export function attribute(input: AttributionInput): AttributionResult {
       endValue,
       netFlows,
       income,
+      grossIncome,
+      feesAndTaxes,
       priceEffect,
       fxEffect,
       gain,
       paidOut,
       residual,
       reconciled: residual.abs().lte(TOLERANCE),
+      averageCapital: lineAvgCap,
+      standaloneReturnPct: lineAvgCap.lte(0) ? null : gain.div(lineAvgCap).times(100),
+      startPrice,
+      endPrice,
+      closed: l.kind === 'asset' && q.isZero(),
+      daily: lineDaily,
     });
   }
 
@@ -515,14 +615,23 @@ export function attribute(input: AttributionInput): AttributionResult {
     incomePp: pp(c.income),
   });
 
-  const lineResults: LineResult[] = raw.map(({ paidOut: _, ...l }) => withPp(l));
-  const totalOf = (k: keyof Pick<Components, 'startValue' | 'endValue' | 'netFlows' | 'income' | 'priceEffect' | 'fxEffect' | 'gain'>) =>
-    sum(lineResults.map((l) => l[k]));
+  const lineResults: LineResult[] = raw.map(({ paidOut: _, ...l }) => ({
+    ...withPp(l),
+    averageWeightPct: averageCapital.lte(0) ? null : l.averageCapital.div(averageCapital).times(100),
+  }));
+  const totalOf = (
+    k: keyof Pick<
+      Components,
+      'startValue' | 'endValue' | 'netFlows' | 'income' | 'grossIncome' | 'feesAndTaxes' | 'priceEffect' | 'fxEffect' | 'gain'
+    >,
+  ) => sum(lineResults.map((l) => l[k]));
   const t = {
     startValue: totalOf('startValue'),
     endValue: totalOf('endValue'),
     netFlows: totalOf('netFlows'),
     income: totalOf('income'),
+    grossIncome: totalOf('grossIncome'),
+    feesAndTaxes: totalOf('feesAndTaxes'),
     priceEffect: totalOf('priceEffect'),
     fxEffect: totalOf('fxEffect'),
     gain: totalOf('gain'),
@@ -530,6 +639,20 @@ export function attribute(input: AttributionInput): AttributionResult {
   // Independent total check: internal flows (trades, dividends into cash) must cancel out,
   // leaving only external flows.
   const totalResidual = t.gain.minus(t.endValue.minus(t.startValue).minus(externalFlows));
+
+  let cumExt = ZERO;
+  const daily: PortfolioDailyPoint[] = days.map((date, i) => {
+    cumExt = cumExt.plus(dailyExternalFlows[i]);
+    return {
+      date,
+      priceEffect: dailyPrice[i],
+      fxEffect: dailyFx[i],
+      income: dailyIncome[i],
+      gain: dailyPrice[i].plus(dailyFx[i]).plus(dailyIncome[i]),
+      value: capital[i],
+      externalFlows: cumExt,
+    };
+  });
 
   const keptCurrencies = new Set(lineResults.map((l) => l.currency));
   const fxGaps: Record<string, Gap[]> = {};
@@ -542,6 +665,7 @@ export function attribute(input: AttributionInput): AttributionResult {
     lines: lineResults,
     total: { ...withPp(t), externalFlows, residual: totalResidual, reconciled: totalResidual.abs().lte(TOLERANCE) },
     averageCapital,
+    daily,
     fxGaps,
     warnings,
   };
@@ -555,19 +679,25 @@ const relativeDistance = (v: Decimal, target: Decimal) => v.minus(target).abs().
  * `ratio` times it; otherwise the earlier closes are divided by the ratio.
  */
 function splitAdjusted(points: PricePoint[], splits: { date: string; ratio: Decimal }[]): PricePoint[] {
+  if (splits.length === 0) return points;
+  const sorted = [...points].sort((x, y) => x.date.localeCompare(y.date));
   const unadjusted = splits.filter(({ date, ratio }) => {
     if (ratio.eq(1)) return false;
-    const before = points
-      .filter((p) => p.date < date)
-      .sort((x, y) => x.date.localeCompare(y.date))
-      .at(-1);
-    const after = points.filter((p) => p.date >= date).sort((x, y) => x.date.localeCompare(y.date))[0];
+    let before: PricePoint | undefined;
+    let after: PricePoint | undefined;
+    for (const p of sorted) {
+      if (p.date < date) before = p;
+      else {
+        after = p;
+        break;
+      }
+    }
     if (!before || !after || new Decimal(before.value).lte(0) || new Decimal(after.value).lte(0)) return false;
     const observed = new Decimal(before.value).div(after.value);
     return relativeDistance(observed, new Decimal(1)).gte(relativeDistance(observed, ratio));
   });
   if (unadjusted.length === 0) return points;
-  return points.map((p) => {
+  return sorted.map((p) => {
     const factor = unadjusted.filter((sp) => p.date < sp.date).reduce((f, sp) => f.times(sp.ratio), new Decimal(1));
     return factor.eq(1) ? p : { ...p, value: new Decimal(p.value).div(factor).toString() };
   });

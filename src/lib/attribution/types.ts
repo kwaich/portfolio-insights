@@ -3,9 +3,9 @@ import type Decimal from 'decimal.js';
 /** Dates are calendar days, YYYY-MM-DD. Money/quantity fields are decimal strings. */
 export interface EngineActivity {
   date: string;
-  /** BUY, SELL, SPLIT, DIVIDEND, INTEREST, DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT, FEE, TAX, CREDIT, ADJUSTMENT */
+  /** BUY, SELL, SPLIT, DIVIDEND, INTEREST, DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT, CONVERSION_IN, CONVERSION_OUT, FEE, TAX, CREDIT, ADJUSTMENT */
   type: string;
-  /** Subtypes handled by the engine: OPTION_EXPIRY/OPTION_EXPIRE, zero-cash OPTION_EXERCISE/OPTION_ASSIGNMENT, DRIP, DIVIDEND_IN_KIND, STAKING_REWARD, RETURN_OF_CAPITAL, BONUS. */
+  /** Subtypes handled by the engine: OPTION_EXPIRY/OPTION_EXPIRE, OPTION_EXERCISE/OPTION_ASSIGNMENT (zero-cash or cash-settled), DRIP, DIVIDEND_IN_KIND, STAKING_REWARD, RETURN_OF_CAPITAL (DIVIDEND or ADJUSTMENT), NOTIONAL_DISTRIBUTION, LIABILITY_INTEREST_ACCRUAL, LIABILITY_PRINCIPAL_PAYMENT, BONUS. */
   subtype?: string | null;
   /** Omit for pure cash activities. */
   assetId?: string | null;
@@ -17,6 +17,8 @@ export interface EngineActivity {
   tax?: string | null;
   /** Currency of amount and unitPrice. */
   currency: string;
+  /** Source account id, used for Account and Account group rollups. */
+  accountId?: string;
   /** With fxRate, a BUY/SELL in a foreign currency settles in this currency at amount × fxRate. */
   accountCurrency?: string;
   /** Account kind (e.g. CREDIT_CARD so liability interest is booked as a charge). */
@@ -62,6 +64,8 @@ export interface Components {
   /** Buys − sells and transfers (asset lines); every non-income balance change (cash lines). */
   netFlows: Decimal;
   income: Decimal;
+  grossIncome: Decimal;
+  feesAndTaxes: Decimal;
   priceEffect: Decimal;
   fxEffect: Decimal;
   gain: Decimal;
@@ -75,6 +79,19 @@ export interface Components {
   reconciled: boolean;
 }
 
+export interface DailyPoint {
+  date: string;
+  priceEffect: Decimal;
+  fxEffect: Decimal;
+  income: Decimal;
+  gain: Decimal;
+  value: Decimal;
+}
+
+export interface PortfolioDailyPoint extends DailyPoint {
+  externalFlows: Decimal;
+}
+
 export interface LineResult extends Components {
   key: string;
   kind: 'asset' | 'cash';
@@ -82,6 +99,20 @@ export interface LineResult extends Components {
   id: string;
   currency: string;
   gaps: Gap[];
+  /** Mean start-of-day value of the line over days start+1..end. */
+  averageCapital: Decimal;
+  /** Share of portfolio average capital, in percent; null when portfolio average capital is zero or negative. */
+  averageWeightPct: Decimal | null;
+  /** Gain as a percentage of the line's own average capital; null when line average capital is zero or negative. */
+  standaloneReturnPct: Decimal | null;
+  /** Local-currency price on `start`; null for cash or unpriced assets. */
+  startPrice: Decimal | null;
+  /** Local-currency price on `end`; null for cash or unpriced assets. */
+  endPrice: Decimal | null;
+  /** True for asset lines with zero ending quantity. */
+  closed: boolean;
+  /** Cumulative daily attribution series covering `start..end`. */
+  daily: DailyPoint[];
 }
 
 export interface AttributionResult {
@@ -93,6 +124,8 @@ export interface AttributionResult {
   total: Components & { externalFlows: Decimal };
   /** Mean start-of-day portfolio value over the period. */
   averageCapital: Decimal;
+  /** Cumulative daily portfolio attribution series covering `start..end`. */
+  daily: PortfolioDailyPoint[];
   fxGaps: Record<string, Gap[]>;
   warnings: string[];
 }

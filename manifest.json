@@ -1,7 +1,7 @@
 {
   "id": "portfolio-insights",
   "name": "Portfolio Insights",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Splits each holding's gain into price, currency and income effects, and shows its contribution to portfolio return",
   "author": "kwaich",
   "homepage": "https://github.com/kwaich/portfolio-insights#readme",
@@ -60,6 +60,11 @@
       "purpose": "Read option contract multipliers so option positions are valued per contract"
     },
     {
+      "category": "snapshots",
+      "functions": ["getAll", "getByDate"],
+      "purpose": "Read periodic holdings snapshots so holdings-mode accounts can be included in approximate attribution"
+    },
+    {
       "category": "quotes",
       "functions": ["getHistory"],
       "purpose": "Daily local-currency prices per holding"
@@ -83,6 +88,11 @@
       "category": "events",
       "functions": ["onUpdateComplete", "onUpdateError"],
       "purpose": "Know when a price re-sync has finished so the report can reload"
+    },
+    {
+      "category": "files",
+      "functions": ["openSaveDialog"],
+      "purpose": "Save the attribution table as a CSV file"
     }
   ],
   "keywords": ["wealthfolio", "addon"],

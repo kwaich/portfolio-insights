@@ -1,9 +1,18 @@
-import type { ExchangeRateDateQuery, ExchangeRateDateResult, Quote, UnlistenFn } from '@wealthfolio/addon-sdk';
+import type { ExchangeRateDateQuery, ExchangeRateDateResult, Holding, Quote, SnapshotInfo, UnlistenFn } from '@wealthfolio/addon-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeActivity, makeAsset, makeHostApi, makeQuote, makeSettings } from '../test/factories';
 import { attribute } from './attribution/attribute';
 import { addDays } from './attribution/series';
-import { calendarDay, loadAttributionInput, loadBase, loadTwr, resyncPrices } from './load';
+import {
+  calendarDay,
+  createFxRateFetcher,
+  loadAttributionInput,
+  loadBase,
+  loadPerformance,
+  loadTwr,
+  resyncPrices,
+  subscribePortfolioUpdates,
+} from './load';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -129,6 +138,7 @@ describe('loadAttributionInput', () => {
       accounts: [txAccount, holdAccount, unsetAccount],
       activities,
       multipliers: { AAPL: '1' },
+      assetMeta: {},
       profileErrors: { AAPL: 'profile warn', UNSET_ID: 'unset warn', OTHER: 'other warn' },
     };
 
@@ -193,6 +203,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'a1' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: { OLD: 'old warn' },
     };
     const getHistory = vi.fn(async (id: string): Promise<Quote[]> => {
@@ -233,6 +244,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'a1' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     };
     const getHistory = vi.fn(async (id: string): Promise<Quote[]> => {
@@ -262,6 +274,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'a1' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     };
 
@@ -368,6 +381,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'eur-acct', accountType: 'SECURITIES' }), makeAccount({ id: 'cc-acct', accountType: 'CREDIT_CARD' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     };
     const requestedCurrencies = new Set<string>();
@@ -395,6 +409,7 @@ describe('loadAttributionInput', () => {
       accounts: [makeAccount({ id: 'a1' })],
       activities,
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     });
 
@@ -432,6 +447,14 @@ describe('loadAttributionInput', () => {
     const bad = await loadAttributionInput(hostApi, mkBase('Not/A_Zone'), { start: '2025-12-30', end: '2026-01-10' }, async () => []);
     expect(bad.input.activities[0].date).toBe('2026-01-05');
     expect(api.logger.warn).toHaveBeenCalledWith('Invalid timezone "Not/A_Zone"; falling back to local timezone');
+  });
+
+  it('propagates accountId onto mapped EngineActivity entries', async () => {
+    const { api, hostApi } = makeHostApi();
+    api.activities.getAll.mockResolvedValue([makeActivity({ accountId: 'acct-42', assetId: 'AAPL', date: new Date(2026, 0, 5) })]);
+    const base = await loadBase(hostApi);
+    const loaded = await loadAttributionInput(hostApi, base, { start: '2026-01-01', end: '2026-01-10' }, async () => []);
+    expect(loaded.input.activities[0].accountId).toBe('acct-42');
   });
 });
 
@@ -713,6 +736,7 @@ describe('resyncPrices', () => {
         }),
       ],
       multipliers: {},
+      assetMeta: {},
       profileErrors: {},
     };
     const loaded = await loadAttributionInput(hostApi, base, { start: '2026-01-05', end: '2026-01-10' }, async (id) =>
@@ -727,5 +751,664 @@ describe('resyncPrices', () => {
     const res = attribute(loaded.input);
     expect(res.lines.find((l) => l.key === 'asset:OPT')?.endValue.toNumber()).toBe(0);
     expect(res.lines.find((l) => l.key === 'asset:OPT')?.gain.toNumber()).toBe(-5);
+  });
+
+  it('batches multiple assetIds in a single market.sync call and skips empty arrays', async () => {
+    const { api, hostApi } = makeHostApi();
+    await resyncPrices(hostApi, []);
+    await resyncPrices(hostApi, [' ', '']);
+    await resyncPrices(hostApi, ' ');
+    expect(api.events.portfolio.onUpdateComplete).not.toHaveBeenCalled();
+    expect(api.market.sync).not.toHaveBeenCalled();
+
+    let emit!: () => void;
+    api.events.portfolio.onUpdateComplete.mockImplementation(async (cb) => {
+      emit = () => cb({ payload: undefined } as never);
+      return () => {};
+    });
+    const p = resyncPrices(hostApi, ['A', 'B', 'A', '']);
+    await vi.waitFor(() => expect(api.market.sync).toHaveBeenCalledWith(['A', 'B'], true));
+    emit();
+    await p;
+  });
+});
+
+describe('subscribePortfolioUpdates', () => {
+  it('ignores suppressed updates and safely unlistens when resolved after teardown', async () => {
+    const { api, hostApi } = makeHostApi();
+    let resolveListen!: (u: () => void) => void;
+    const unlisten = vi.fn();
+    let cb!: () => void;
+    api.events.portfolio.onUpdateComplete.mockImplementation((handler) => {
+      cb = () => handler({ payload: undefined } as never);
+      return new Promise((r) => {
+        resolveListen = r;
+      });
+    });
+
+    let suppressed = true;
+    const onUpdate = vi.fn();
+    const stop = subscribePortfolioUpdates(hostApi, onUpdate, () => suppressed);
+    cb();
+    expect(onUpdate).not.toHaveBeenCalled();
+    suppressed = false;
+    cb();
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+
+    stop();
+    cb();
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    resolveListen(unlisten);
+    await Promise.resolve();
+    expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles synchronous throw, rejected subscription, and throwing unlistener without leaking unhandled rejections', async () => {
+    const { api, hostApi } = makeHostApi();
+
+    api.events.portfolio.onUpdateComplete.mockImplementationOnce(() => {
+      throw new Error('sync subscribe error');
+    });
+    const stopSyncThrow = subscribePortfolioUpdates(hostApi, vi.fn(), () => false);
+    expect(() => stopSyncThrow()).not.toThrow();
+
+    api.events.portfolio.onUpdateComplete.mockRejectedValueOnce(new Error('async subscribe error'));
+    const stopAsyncReject = subscribePortfolioUpdates(hostApi, vi.fn(), () => false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(() => stopAsyncReject()).not.toThrow();
+
+    const throwingUnlisten = vi.fn(() => {
+      throw new Error('teardown boom');
+    });
+    api.events.portfolio.onUpdateComplete.mockResolvedValueOnce(throwingUnlisten);
+    const stopTeardownThrow = subscribePortfolioUpdates(hostApi, vi.fn(), () => false);
+    await Promise.resolve();
+    expect(() => stopTeardownThrow()).not.toThrow();
+    expect(() => stopTeardownThrow()).not.toThrow();
+    expect(throwingUnlisten).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('createFxRateFetcher', () => {
+  it('fetches only missing dates when expanding from 1M to 1Y and clears on attribution invalidation', async () => {
+    const { api, hostApi, queryClient } = makeHostApi();
+    api.exchangeRates.getRatesForDates.mockImplementation(async (pairs) => pairs.map((p) => ({ ...p, rate: 1.35, error: null })));
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+
+    const jan = ['2026-01-05', '2026-01-06'];
+    const r1 = await fetcher('USD', 'SGD', jan);
+    expect(r1).toHaveLength(2);
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(1);
+
+    const expanded = ['2026-01-03', '2026-01-04', '2026-01-05', '2026-01-06'];
+    const r2 = await fetcher('USD', 'SGD', expanded);
+    expect(r2.map((x) => x.date)).toEqual(expanded);
+    const secondCallPairs = api.exchangeRates.getRatesForDates.mock.calls[1][0];
+    expect(secondCallPairs.map((p) => p.date)).toEqual(['2026-01-03', '2026-01-04']);
+
+    await queryClient.invalidateQueries({ queryKey: ['portfolio-insights', 'attribution'] });
+    const r3 = await fetcher('USD', 'SGD', jan);
+    expect(r3).toHaveLength(2);
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not cache null/error rates, serves full cache hits without IPC, handles empty dates, and expires after staleTime', async () => {
+    vi.useFakeTimers();
+    const { api, hostApi, queryClient } = makeHostApi();
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+
+    expect(await fetcher('USD', 'SGD', [])).toEqual([]);
+    expect(api.exchangeRates.getRatesForDates).not.toHaveBeenCalled();
+
+    // First call: d1 succeeds, d2 fails transiently with null rate.
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.35, error: null },
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: null, error: 'timeout' },
+    ]);
+    const r1 = await fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+    expect(r1).toEqual([
+      { date: '2026-01-05', rate: 1.35, error: null },
+      { date: '2026-01-06', rate: null, error: 'timeout' },
+    ]);
+
+    // Second call: only d2 should be retried since d1 is cached and d2 was not cached.
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: 1.36, error: null },
+    ]);
+    const r2 = await fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+    expect(r2).toEqual([
+      { date: '2026-01-05', rate: 1.35, error: null },
+      { date: '2026-01-06', rate: 1.36, error: null },
+    ]);
+    expect(api.exchangeRates.getRatesForDates.mock.calls[1][0].map((p) => p.date)).toEqual(['2026-01-06']);
+
+    // Full cache hit avoids IPC completely.
+    const r3 = await fetcher('USD', 'SGD', ['2026-01-06', '2026-01-05']);
+    expect(r3.map((x) => x.date)).toEqual(['2026-01-06', '2026-01-05']);
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(2);
+
+    // After 5 minutes staleTime, cached map is treated as stale and refetches all requested dates.
+    vi.advanceTimersByTime(5 * 60_000);
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.37, error: null },
+    ]);
+    const r4 = await fetcher('USD', 'SGD', ['2026-01-05']);
+    expect(r4).toEqual([{ date: '2026-01-05', rate: 1.37, error: null }]);
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not write an empty cache entry when all requested rates return null', async () => {
+    const { api, hostApi, queryClient } = makeHostApi();
+    api.exchangeRates.getRatesForDates.mockResolvedValue([
+      { fromCurrency: 'EUR', toCurrency: 'SGD', date: '2026-01-05', rate: null, error: 'offline' },
+    ]);
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+
+    const r1 = await fetcher('EUR', 'SGD', ['2026-01-05']);
+    expect(r1).toEqual([{ date: '2026-01-05', rate: null, error: 'offline' }]);
+    expect(queryClient.getQueryData(['portfolio-insights', 'attribution', 'fx', 'SGD', 'EUR'])).toBeUndefined();
+  });
+
+  it('uses an injected FxRateFetcher in loadAttributionInput and records warnings for null rates', async () => {
+    const { api, hostApi } = makeHostApi();
+    api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+    api.activities.getAll.mockResolvedValue([
+      makeActivity({ accountId: 'a1', assetId: 'US1', currency: 'USD', date: new Date(2026, 0, 5) }),
+    ]);
+    const base = await loadBase(hostApi);
+    const customFx = vi.fn(async (_from: string, _to: string, dates: string[]) =>
+      dates.map((date, i) =>
+        i === 0 ? { date, rate: null, error: 'gap' } : i === 1 ? { date, rate: null, error: null } : { date, rate: 1.35, error: null },
+      ),
+    );
+
+    const loaded = await loadAttributionInput(
+      hostApi,
+      base,
+      { accountIds: [], accountId: 'a1', start: '2026-01-04', end: '2026-01-06' },
+      async () => [],
+      customFx,
+    );
+
+    expect(api.exchangeRates.getRatesForDates).not.toHaveBeenCalled();
+    expect(customFx).toHaveBeenCalledWith('USD', 'SGD', ['2026-01-04', '2026-01-05', '2026-01-06']);
+    expect(loaded.warnings).toContain('FX USD/SGD: gap');
+    expect(loaded.warnings).toContain('FX USD/SGD: no rate');
+    expect(loaded.input.fxToBase.USD).toEqual([{ date: '2026-01-06', value: 1.35 }]);
+  });
+
+  it('skips cache writes and keeps isInvalidated when invalidated mid-flight, including when a post-invalidation fetch finishes first', async () => {
+    const { api, hostApi, queryClient } = makeHostApi();
+    const key = ['portfolio-insights', 'attribution', 'fx', 'SGD', 'USD'];
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+
+    // Seed cache with d1.
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.35, error: null },
+    ]);
+    await fetcher('USD', 'SGD', ['2026-01-05']);
+
+    // Case A: d2 fetch starts, invalidation fires mid-flight, d2 resolves stale.
+    let resolveStaleA!: (rows: ExchangeRateDateResult[]) => void;
+    api.exchangeRates.getRatesForDates.mockReturnValueOnce(new Promise((r) => (resolveStaleA = r)));
+    const inFlightA = fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+    await queryClient.invalidateQueries({ queryKey: ['portfolio-insights', 'attribution'] });
+    resolveStaleA([{ fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: 1.31, error: null }]);
+    const resA = await inFlightA;
+    // Caller still receives its result, but cache stays invalidated without pre-invalidation d2.
+    expect(resA).toEqual([
+      { date: '2026-01-05', rate: 1.35, error: null },
+      { date: '2026-01-06', rate: 1.31, error: null },
+    ]);
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryData(key)).toEqual({ '2026-01-05': { rate: 1.35, error: null } });
+
+    // Case B: stale fetch starts before invalidation, post-invalidation fetch finishes first and clears isInvalidated.
+    let resolveStaleB!: (rows: ExchangeRateDateResult[]) => void;
+    api.exchangeRates.getRatesForDates.mockReturnValueOnce(new Promise((r) => (resolveStaleB = r)));
+    const staleB = fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+    await queryClient.invalidateQueries({ queryKey: ['portfolio-insights', 'attribution'] });
+
+    api.exchangeRates.getRatesForDates.mockResolvedValueOnce([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.4, error: null },
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: 1.41, error: null },
+    ]);
+    await fetcher('USD', 'SGD', ['2026-01-05', '2026-01-06']);
+
+    resolveStaleB([
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-05', rate: 1.2, error: null },
+      { fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-06', rate: 1.21, error: null },
+    ]);
+    await staleB;
+
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryData(key)).toEqual({
+      '2026-01-05': { rate: 1.4, error: null },
+      '2026-01-06': { rate: 1.41, error: null },
+    });
+
+    // Case C: non-invalidated concurrent disjoint fetches merge cleanly.
+    api.exchangeRates.getRatesForDates
+      .mockResolvedValueOnce([{ fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-07', rate: 1.42, error: null }])
+      .mockResolvedValueOnce([{ fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-08', rate: 1.43, error: null }]);
+    await Promise.all([fetcher('USD', 'SGD', ['2026-01-07']), fetcher('USD', 'SGD', ['2026-01-08'])]);
+    expect(queryClient.getQueryData(key)).toEqual({
+      '2026-01-05': { rate: 1.4, error: null },
+      '2026-01-06': { rate: 1.41, error: null },
+      '2026-01-07': { rate: 1.42, error: null },
+      '2026-01-08': { rate: 1.43, error: null },
+    });
+
+    // Case D: removeQueries mid-flight does not resurrect the removed entry.
+    let resolveRemoved!: (rows: ExchangeRateDateResult[]) => void;
+    api.exchangeRates.getRatesForDates.mockReturnValueOnce(new Promise((r) => (resolveRemoved = r)));
+    const removedFlight = fetcher('USD', 'SGD', ['2026-01-09']);
+    queryClient.removeQueries({ queryKey: ['portfolio-insights', 'attribution'] });
+    resolveRemoved([{ fromCurrency: 'USD', toCurrency: 'SGD', date: '2026-01-09', rate: 1.44, error: null }]);
+    await removedFlight;
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+  });
+
+  it('caps total concurrent getRatesForDates IPC calls at 8 across multiple currencies and chunks', async () => {
+    const { api, hostApi, queryClient } = makeHostApi();
+    const currencies = ['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'AUD', 'CAD', 'NZD', 'HKD', 'SEK'];
+    api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' })]);
+    api.activities.getAll.mockResolvedValue(
+      currencies.map((currency, i) => makeActivity({ accountId: 'a1', assetId: `A${i}`, currency, date: new Date(2025, 0, 2) })),
+    );
+    const base = await loadBase(hostApi);
+
+    let inFlight = 0;
+    let peak = 0;
+    api.exchangeRates.getRatesForDates.mockImplementation(async (pairs) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return pairs.map((p) => ({ ...p, rate: 1.25, error: null }));
+    });
+
+    const fetcher = createFxRateFetcher(hostApi, queryClient);
+    const start = '2025-01-01';
+    const end = addDays(start, 599); // 600 days -> 2 chunks per currency -> 20 chunks total
+    const loaded = await loadAttributionInput(hostApi, base, { start, end }, async () => [], fetcher);
+
+    expect(api.exchangeRates.getRatesForDates).toHaveBeenCalledTimes(20);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(loaded.input.fxToBase.SEK).toHaveLength(600);
+  });
+});
+
+it('extracts full PerformanceMetricsSummary, assetMeta, fullNames, and filters by accountIds[]', async () => {
+  const { api, hostApi } = makeHostApi();
+  api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1' }), makeAccount({ id: 'a2' }), makeAccount({ id: 'a3' })]);
+  api.activities.getAll.mockResolvedValue([
+    makeActivity({ accountId: 'a1', assetId: 'AAPL', assetSymbol: 'AAPL', assetName: 'Apple Inc.', date: new Date(2026, 0, 5) }),
+    makeActivity({ accountId: 'a2', assetId: 'MSFT', assetSymbol: 'MSFT', assetName: 'Microsoft Corp.', date: new Date(2026, 0, 5) }),
+    makeActivity({ accountId: 'a2', assetId: 'SAME', assetSymbol: 'SAME', assetName: 'SAME', date: new Date(2026, 0, 5) }),
+    makeActivity({ accountId: 'a2', assetId: 'FUND', assetSymbol: '0P0001AF7U', assetName: 'World Fund', date: new Date(2026, 0, 5) }),
+    makeActivity({ accountId: 'a3', assetId: 'GOOG', assetSymbol: 'GOOG', assetName: 'Alphabet Inc.', date: new Date(2026, 0, 5) }),
+  ]);
+  api.performance.calculateSummary.mockResolvedValue({
+    returns: { twr: 0.12, annualizedTwr: 0.11, irr: 0.1, annualizedIrr: 0.09 },
+    risk: { volatility: 0.15, maxDrawdown: -0.08, peakDate: '2026-01-02', troughDate: '2026-01-10', recoveryDate: null },
+  } as Awaited<ReturnType<typeof hostApi.performance.calculateSummary>>);
+
+  const base = await loadBase(hostApi);
+  expect(base.assetMeta.AAPL).toEqual({ instrumentType: 'EQUITY', kind: 'INVESTMENT' });
+
+  const loaded = await loadAttributionInput(
+    hostApi,
+    base,
+    { accountIds: ['a1', 'a2'], start: '2026-01-01', end: '2026-01-10' },
+    async () => [],
+  );
+  expect(loaded.accountIds).toEqual(['a1', 'a2']);
+  expect(loaded.fullNames).toEqual({ AAPL: 'Apple Inc.', MSFT: 'Microsoft Corp.' });
+  expect(loaded.twr).toBe(0.12);
+  expect(loaded.performance).toEqual({
+    twr: 0.12,
+    annualizedTwr: 0.11,
+    irr: 0.1,
+    annualizedIrr: 0.09,
+    volatility: 0.15,
+    maxDrawdown: -0.08,
+    peakDate: '2026-01-02',
+    troughDate: '2026-01-10',
+    recoveryDate: null,
+  });
+
+  // Missing risk section safely yields null risk fields.
+  api.performance.calculateSummary.mockResolvedValueOnce({ returns: { twr: 0.03 } } as never);
+  expect(await loadPerformance(hostApi, ['a1'], '2026-01-01', '2026-01-10')).toEqual({
+    twr: 0.03,
+    annualizedTwr: null,
+    irr: null,
+    annualizedIrr: null,
+    volatility: null,
+    maxDrawdown: null,
+    peakDate: null,
+    troughDate: null,
+    recoveryDate: null,
+  });
+});
+
+describe('loadAttributionInput snapshots', () => {
+  const snapInfo = (snapshotDate: string): SnapshotInfo => ({
+    id: `s-${snapshotDate}`,
+    snapshotDate,
+    source: 'MANUAL',
+    positionCount: 1,
+    cashCurrencyCount: 0,
+  });
+
+  const snapHolding = (overrides: Partial<Holding>): Holding =>
+    ({
+      id: 'h-1',
+      holdingType: 'security',
+      accountId: 'hold',
+      quantity: 1,
+      localCurrency: 'USD',
+      baseCurrency: 'SGD',
+      marketValue: { local: 100, base: 135 },
+      ...overrides,
+    }) as Holding;
+
+  it('never calls api.snapshots when includeHoldingsAccounts is false or omitted', async () => {
+    const { api, hostApi } = makeHostApi();
+    const txAccount = makeAccount({ id: 'tx', name: 'Broker', trackingMode: 'TRANSACTIONS' });
+    const holdAccount = makeAccount({ id: 'hold', name: 'Manual IRA', trackingMode: 'HOLDINGS' });
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [txAccount, holdAccount],
+      activities: [makeActivity({ accountId: 'tx', assetId: 'AAPL', date: new Date(2026, 0, 5), quantity: '1', currency: 'SGD' })],
+      multipliers: { AAPL: '1' },
+      assetMeta: {},
+      profileErrors: {},
+    };
+
+    const omitted = await loadAttributionInput(hostApi, base, { start: '2026-01-01', end: '2026-01-31' }, async () => []);
+    const disabled = await loadAttributionInput(
+      hostApi,
+      base,
+      { start: '2026-01-01', end: '2026-01-31', includeHoldingsAccounts: false },
+      async () => [],
+    );
+
+    expect(api.snapshots.getAll).not.toHaveBeenCalled();
+    expect(api.snapshots.getByDate).not.toHaveBeenCalled();
+    expect(omitted.excludedAccounts).toEqual(['Manual IRA']);
+    expect(omitted.approximateAccounts).toEqual([]);
+    expect(omitted.accountIds).toEqual(['tx']);
+    expect(disabled.excludedAccounts).toEqual(['Manual IRA']);
+    expect(disabled.approximateAccounts).toEqual([]);
+    expect(disabled.accountIds).toEqual(['tx']);
+  });
+
+  it('loads snapshots, profiles, names, quotes, and FX rates for snapshot-only foreign securities and foreign cash when includeHoldingsAccounts is true', async () => {
+    const { api, hostApi } = makeHostApi();
+    const txAccount = makeAccount({ id: 'tx', name: 'Broker', trackingMode: 'TRANSACTIONS' });
+    const holdAccount = makeAccount({ id: 'hold', name: 'Manual IRA', trackingMode: 'HOLDINGS' });
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [txAccount, holdAccount],
+      activities: [
+        makeActivity({
+          accountId: 'tx',
+          assetId: 'AAPL',
+          assetSymbol: 'AAPL',
+          assetName: 'Apple Inc.',
+          date: new Date(2026, 0, 5),
+          quantity: '1',
+          currency: 'SGD',
+        }),
+      ],
+      multipliers: { AAPL: '1' },
+      assetMeta: { AAPL: { instrumentType: 'EQUITY', kind: 'INVESTMENT' } },
+      profileErrors: { AAPL: 'existing tx error' },
+    };
+
+    api.snapshots.getAll.mockResolvedValue([
+      snapInfo('2025-11-01'),
+      snapInfo('2025-12-31'),
+      snapInfo('2025-12-31'), // duplicate date should be fetched once
+      snapInfo('2026-01-15'),
+      snapInfo('2026-02-01'), // after end, should be ignored
+    ]);
+
+    api.snapshots.getByDate.mockImplementation(async (_accountId, date) => {
+      if (date === '2025-11-01') {
+        return [
+          snapHolding({
+            id: 'h-fund',
+            holdingType: 'security',
+            quantity: 5,
+            localCurrency: 'EUR',
+            instrument: {
+              id: 'FUND_SNAP',
+              symbol: '0P0001AF7U',
+              name: 'Global Bond Fund',
+              currency: 'EUR',
+              quoteMode: 'MARKET',
+            },
+          }),
+        ];
+      }
+      if (date === '2025-12-31') {
+        return [
+          snapHolding({
+            id: 'h-fund',
+            holdingType: 'security',
+            quantity: 10,
+            localCurrency: 'EUR',
+            instrument: {
+              id: 'FUND_SNAP',
+              symbol: '0P0001AF7U',
+              name: 'Global Bond Fund',
+              currency: 'EUR',
+              quoteMode: 'MARKET',
+            },
+          }),
+          snapHolding({
+            id: 'NO_INST',
+            holdingType: 'security',
+            quantity: 2,
+            localCurrency: 'GBP',
+            instrument: null,
+          }),
+          snapHolding({
+            id: 'h-opt',
+            holdingType: 'security',
+            quantity: 1,
+            localCurrency: 'USD',
+            instrument: {
+              id: 'OPT_SNAP',
+              symbol: 'OPT_SNAP',
+              name: 'Call Option',
+              currency: 'USD',
+              quoteMode: 'MARKET',
+            },
+          }),
+          snapHolding({
+            id: 'cash-jpy',
+            holdingType: 'cash',
+            quantity: 50000,
+            localCurrency: 'JPY',
+          }),
+          snapHolding({
+            id: 'alt-house',
+            holdingType: 'AlternativeAsset',
+            quantity: 1,
+            localCurrency: 'SGD',
+          }),
+        ];
+      }
+      if (date === '2026-01-15') {
+        return [
+          snapHolding({
+            id: 'h-fund',
+            holdingType: 'security',
+            quantity: 12,
+            localCurrency: 'EUR',
+            instrument: {
+              id: 'FUND_SNAP',
+              symbol: '0P0001AF7U',
+              name: 'Global Bond Fund',
+              currency: 'EUR',
+              quoteMode: 'MARKET',
+            },
+          }),
+          snapHolding({
+            id: 'h-opt',
+            holdingType: 'security',
+            quantity: 1,
+            localCurrency: 'USD',
+            instrument: {
+              id: 'OPT_SNAP',
+              symbol: 'OPT_SNAP',
+              name: 'Call Option',
+              currency: 'USD',
+              quoteMode: 'MARKET',
+            },
+          }),
+          snapHolding({
+            id: 'cash-jpy',
+            holdingType: 'cash',
+            quantity: 40000,
+            localCurrency: 'JPY',
+          }),
+        ];
+      }
+      return [];
+    });
+
+    api.assets.getProfile.mockImplementation(async (id) => {
+      if (id === 'FUND_SNAP') return makeAsset({ id, instrumentType: 'MUTUAL_FUND', kind: 'INVESTMENT' });
+      if (id === 'OPT_SNAP') {
+        return makeAsset({ id, instrumentType: 'OPTION', kind: 'INVESTMENT', metadata: { option: { multiplier: 100 } } });
+      }
+      if (id === 'NO_INST') throw new Error('missing profile');
+      return makeAsset({ id });
+    });
+
+    const fxRequested: string[] = [];
+    const getFxRates = vi.fn(async (from: string, _to: string, dates: string[]) => {
+      fxRequested.push(from);
+      return dates.map((date) => ({ date, rate: 1.5, error: null }));
+    });
+    const getHistory = vi.fn(async (id: string): Promise<Quote[]> => [
+      makeQuote({ assetId: id, timestamp: '2026-01-15T00:00:00Z', close: 20, currency: 'EUR' }),
+    ]);
+
+    const loaded = await loadAttributionInput(
+      hostApi,
+      base,
+      { start: '2026-01-01', end: '2026-01-31', includeHoldingsAccounts: true },
+      getHistory,
+      getFxRates,
+    );
+
+    expect(api.snapshots.getAll).toHaveBeenCalledTimes(1);
+    expect(api.snapshots.getAll).toHaveBeenCalledWith('hold', undefined, '2026-01-31');
+    expect(api.snapshots.getByDate).toHaveBeenCalledTimes(2);
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2025-12-31');
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2026-01-15');
+
+    expect(loaded.accountIds).toEqual(['tx', 'hold']);
+    expect(loaded.approximateAccounts).toEqual(['Manual IRA']);
+    expect(loaded.excludedAccounts).toEqual([]);
+
+    // Morningstar ID uses name; normal symbol keeps fullName separately; missing instrument falls back to h.id.
+    expect(loaded.names).toEqual({
+      AAPL: 'AAPL',
+      FUND_SNAP: 'Global Bond Fund',
+      NO_INST: 'NO_INST',
+      OPT_SNAP: 'OPT_SNAP',
+    });
+    expect(loaded.fullNames).toEqual({
+      AAPL: 'Apple Inc.',
+      OPT_SNAP: 'Call Option',
+    });
+
+    // Profiles fetched for snapshot-only assets without mutating base.
+    expect(api.assets.getProfile).toHaveBeenCalledWith('FUND_SNAP');
+    expect(api.assets.getProfile).toHaveBeenCalledWith('OPT_SNAP');
+    expect(api.assets.getProfile).toHaveBeenCalledWith('NO_INST');
+    expect(api.assets.getProfile).not.toHaveBeenCalledWith('AAPL');
+    expect(loaded.input.multipliers).toEqual({ AAPL: '1', FUND_SNAP: '1', OPT_SNAP: '100' });
+    expect(loaded.assetMeta).toEqual({
+      AAPL: { instrumentType: 'EQUITY', kind: 'INVESTMENT' },
+      FUND_SNAP: { instrumentType: 'MUTUAL_FUND', kind: 'INVESTMENT' },
+      OPT_SNAP: { instrumentType: 'OPTION', kind: 'INVESTMENT' },
+    });
+    expect(base.multipliers).toEqual({ AAPL: '1' });
+    expect(base.assetMeta).toEqual({ AAPL: { instrumentType: 'EQUITY', kind: 'INVESTMENT' } });
+    expect(base.profileErrors).toEqual({ AAPL: 'existing tx error' });
+
+    // Snapshot-only securities get quote histories and all snapshot currencies (including cash) get FX rates.
+    expect(getHistory.mock.calls.map(([id]) => id).sort()).toEqual(['AAPL', 'FUND_SNAP', 'NO_INST', 'OPT_SNAP']);
+    expect(fxRequested.sort()).toEqual(['EUR', 'GBP', 'JPY', 'USD']);
+    expect(api.performance.calculateSummary).toHaveBeenCalledWith({
+      itemType: 'account',
+      itemId: 'portfolio-insights:scope',
+      startDate: '2026-01-01',
+      endDate: '2026-01-31',
+      filter: { type: 'accounts', accountIds: ['tx', 'hold'] },
+    });
+    expect(loaded.warnings).toContain(
+      'Account "Manual IRA" uses periodic snapshots; quantity changes between snapshots are treated as flows at close price (income and intra-period trades are approximate).',
+    );
+    expect(loaded.warnings).toContain('Asset profile for NO_INST unavailable (Error: missing profile); valued at 1 unit per contract');
+    expect(loaded.warnings).toContain('existing tx error');
+
+    // When start is null, all snapshots <= end are fetched and start is derived from the earliest snapshot date.
+    api.snapshots.getByDate.mockClear();
+    const inception = await loadAttributionInput(
+      hostApi,
+      { ...base, activities: [] },
+      { accountId: 'hold', start: null, end: '2026-01-31', includeHoldingsAccounts: true },
+      getHistory,
+      getFxRates,
+    );
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2025-11-01');
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2025-12-31');
+    expect(api.snapshots.getByDate).toHaveBeenCalledWith('hold', '2026-01-15');
+    expect(api.snapshots.getByDate).not.toHaveBeenCalledWith('hold', '2026-02-01');
+    expect(inception.input.start).toBe('2025-10-31');
+  });
+
+  it('excludes HOLDINGS account with zero snapshots even when includeHoldingsAccounts is true and records warning', async () => {
+    const { api, hostApi } = makeHostApi();
+    const emptyHold = makeAccount({ id: 'hold-empty', name: 'Empty IRA', trackingMode: 'HOLDINGS' });
+    const futureHold = makeAccount({ id: 'hold-future', name: 'Future IRA', trackingMode: 'HOLDINGS' });
+    const base = {
+      settings: makeSettings({ baseCurrency: 'SGD' }),
+      accounts: [emptyHold, futureHold],
+      activities: [],
+      multipliers: {},
+      assetMeta: {},
+      profileErrors: {},
+    };
+
+    api.snapshots.getAll.mockImplementation(async (accountId) => (accountId === 'hold-future' ? [snapInfo('2026-02-15')] : []));
+
+    const loaded = await loadAttributionInput(
+      hostApi,
+      base,
+      { start: '2026-01-01', end: '2026-01-31', includeHoldingsAccounts: true },
+      async () => [],
+    );
+
+    expect(api.snapshots.getByDate).not.toHaveBeenCalled();
+    expect(loaded.excludedAccounts).toEqual(['Empty IRA', 'Future IRA']);
+    expect(loaded.approximateAccounts).toEqual([]);
+    expect(loaded.accountIds).toEqual([]);
+    expect(loaded.twr).toBeNull();
+    expect(loaded.warnings).toEqual([
+      'Account "Empty IRA" has no snapshots on or before 2026-01-31 and is excluded.',
+      'Account "Future IRA" has no snapshots on or before 2026-01-31 and is excluded.',
+    ]);
   });
 });
