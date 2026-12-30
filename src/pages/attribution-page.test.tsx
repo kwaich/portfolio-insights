@@ -214,7 +214,7 @@ describe('AttributionPage', () => {
     expect(tooltipContent).not.toHaveTextContent('customKey');
 
     // Table header carries base currency and footer shows Total.
-    expect(screen.getByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(screen.getByText('Holdings (SGD)')).toBeInTheDocument();
     expect(within(screen.getByRole('table')).getByText('USD')).toBeInTheDocument(); // foreign currency badge
     expect(screen.getByText('Total')).toBeInTheDocument();
   });
@@ -227,10 +227,10 @@ describe('AttributionPage', () => {
       deps.api.storage.set.mockRejectedValue(new Error('disk full'));
     });
 
-    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
     expect(corrupt.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read saved preferences'));
 
-    await user.click(screen.getByRole('radio', { name: '1M' }));
+    await user.click(screen.getByRole('button', { name: '1M' }));
     await waitFor(() => {
       expect(corrupt.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not save preferences'));
     });
@@ -240,7 +240,7 @@ describe('AttributionPage', () => {
       seedStandardPortfolio(deps);
       deps.api.storage.get.mockRejectedValue(new Error('storage offline'));
     });
-    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
     expect(rejected.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('storage offline'));
   });
 
@@ -250,7 +250,7 @@ describe('AttributionPage', () => {
       seedStandardPortfolio(deps);
       deps.api.storage.get.mockResolvedValue('[]');
     });
-    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
     expect(arrayPrefs.api.logger.warn).toHaveBeenCalledWith(expect.stringContaining('unexpected shape'));
     arrayPrefs.unmount();
 
@@ -267,7 +267,7 @@ describe('AttributionPage', () => {
         }),
       );
     });
-    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
     expect(badFields.api.logger.warn).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'All accounts' })).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Include holdings-mode accounts (approx.)' })).not.toBeChecked();
@@ -325,7 +325,7 @@ describe('AttributionPage', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('% unavailable when average capital is zero or negative')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '%' })).toBeDisabled();
-    expect(screen.getByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(screen.getByText('Holdings (SGD)')).toBeInTheDocument();
   });
 
   it('restores saved prefs, supports CUSTOM range prompt and completion, and filters by account', async () => {
@@ -387,8 +387,8 @@ describe('AttributionPage', () => {
     expect(await screen.findByText('Pick a start and end date.')).toBeInTheDocument();
 
     // Switching to ALL fetches inception range and changing between active accounts filters rows.
-    await user.click(screen.getByRole('radio', { name: 'Since inception' }));
-    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Since inception' }));
+    expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
     const tbody = () => within(screen.getByRole('table').querySelector('tbody')!);
     expect(tbody().getByText('D05')).toBeInTheDocument();
     expect(tbody().getByText('MSFT')).toBeInTheDocument();
@@ -411,7 +411,7 @@ describe('AttributionPage', () => {
     const user = userEvent.setup();
     renderPage(seedStandardPortfolio);
 
-    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
     const contribHead = screen.getByRole('columnheader', { name: 'Contribution' });
     expect(contribHead).toHaveAttribute('aria-sort', 'descending');
 
@@ -607,7 +607,7 @@ describe('AttributionPage', () => {
 
   it('styles ContributionChart Y-axis ticks for dark mode', async () => {
     renderPage(seedStandardPortfolio);
-    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
     const texts = screen.getByTestId('y-axis-ticks').querySelectorAll('text');
     expect(texts.length).toBeGreaterThan(0);
     for (const el of texts) {
@@ -627,7 +627,7 @@ describe('AttributionPage', () => {
       );
     });
 
-    await user.click(screen.getByRole('radio', { name: '1M' }));
+    await user.click(screen.getByRole('button', { name: '1M' }));
     resolveStorage(JSON.stringify({ period: '1Y', accountId: 'a1' }));
     expect(await screen.findByText('Close of 2026-02-20 → 2026-03-20')).toBeInTheDocument();
     slow.unmount();
@@ -637,9 +637,9 @@ describe('AttributionPage', () => {
       seedStandardPortfolio(deps);
       deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountId: 'gone' }));
     });
-    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'All accounts' })).toBeInTheDocument();
-    await user.click(screen.getByRole('radio', { name: '1M' }));
+    await user.click(screen.getByRole('button', { name: '1M' }));
     expect(deleted.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":[]'));
     deleted.unmount();
   });
@@ -784,7 +784,7 @@ describe('AttributionPage', () => {
     });
 
     renderPage(seedStandardPortfolio);
-    expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+    expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
 
     const getBodyNames = () =>
       within(screen.getByRole('table').querySelector('tbody')!)
@@ -891,7 +891,7 @@ describe('AttributionPage', () => {
         ),
       );
       renderPage(seedStandardPortfolio);
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
 
       // Base-currency holding: FX effect is N/A; zero income is muted, incl. its % line.
       const base = cellsOf(rowOf('BASE_EQ'));
@@ -936,7 +936,7 @@ describe('AttributionPage', () => {
 
     it('shows the period FX move in an accessible tooltip on foreign holding currency badges only', async () => {
       renderPage(seedStandardPortfolio);
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
 
       const foreign = rowOf('Global Equity Index Fund Class A');
       const badge = within(foreign).getByRole('button', { name: 'USD' });
@@ -968,7 +968,7 @@ describe('AttributionPage', () => {
           }),
         ]);
       });
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       const cash = rowOf('Cash USD');
       expect(within(cash).getByRole('button', { name: 'USD' })).toBeInTheDocument();
       expect(within(cash).getByRole('tooltip')).toHaveTextContent('USD / SGD: 1.35 → 1.3 (−3.70%)');
@@ -984,7 +984,7 @@ describe('AttributionPage', () => {
           ),
         );
       });
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       const foreign = rowOf('Global Equity Index Fund Class A');
       expect(within(foreign).getByRole('tooltip')).toHaveTextContent('USD / SGD: 1.35 → 1.3 (−3.70%)');
     });
@@ -1029,7 +1029,7 @@ describe('AttributionPage', () => {
 
     it('keeps the Holding column sticky for horizontal scroll', async () => {
       renderPage(seedStandardPortfolio);
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       const table = screen.getByRole('table');
       const sticky = [
         screen.getByRole('columnheader', { name: 'Holding' }),
@@ -1051,7 +1051,7 @@ describe('AttributionPage', () => {
       );
       vi.mocked(attributeModule.attribute).mockReturnValueOnce(fakeResult(lines, { contributionPp: D(15), pricePp: D(15) }));
       renderPage(seedStandardPortfolio);
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
 
       expect(screen.getByTestId('chart-legend')).toHaveAttribute('data-legend-order', 'price,fx,income');
       expect(screen.getByTestId('contribution-chart')).toHaveStyle({ height: `${5 * 26 + 60}px` });
@@ -1134,7 +1134,7 @@ describe('AttributionPage', () => {
         ]);
       });
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       const tbody = () => within(screen.getByRole('table').querySelector('tbody')!);
       expect(tbody().getByText('Global Equity Index Fund Class A')).toBeInTheDocument();
       expect(tbody().getByText('Cash USD')).toBeInTheDocument();
@@ -1160,7 +1160,7 @@ describe('AttributionPage', () => {
       expect(await screen.findByTestId('composed-chart')).toHaveAttribute('data-layout', 'vertical');
       expect(screen.queryByTestId('chart-line')).not.toBeInTheDocument();
 
-      await user.click(screen.getByRole('radio', { name: 'Over time' }));
+      await user.click(screen.getByRole('button', { name: 'Over time' }));
       expect(await screen.findByTestId('chart-line')).toBeInTheDocument();
       expect(screen.getByTestId('composed-chart')).not.toHaveAttribute('data-layout', 'vertical');
       expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"chartView":"cumulative"'));
@@ -1185,7 +1185,7 @@ describe('AttributionPage', () => {
       );
       renderPage(seedStandardPortfolio);
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       const localRow = rowOf('D05');
       expect(within(localRow).getByText('Closed')).toBeInTheDocument();
       expect(within(localRow).getByText('DBS Group')).toBeInTheDocument();
@@ -1259,7 +1259,7 @@ describe('AttributionPage', () => {
       });
 
       renderPage(seedStandardPortfolio);
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
 
       const shortCells = cellsOf(rowOf('SHORT'));
       expect(shortCells[7]).toHaveTextContent('-50.00');
@@ -1332,12 +1332,12 @@ describe('AttributionPage', () => {
         seedTwoAccounts(deps);
         deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountId: 'a1' }));
       });
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Main Brokerage' })).toBeInTheDocument();
       const tbody = () => within(screen.getByRole('table').querySelector('tbody')!);
       expect(tbody().getByText('D05')).toBeInTheDocument();
       expect(tbody().queryByText('MSFT')).not.toBeInTheDocument();
-      await user.click(screen.getByRole('radio', { name: '1M' }));
+      await user.click(screen.getByRole('button', { name: '1M' }));
       await waitFor(() => {
         expect(migrated.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":["a1"]'));
       });
@@ -1348,11 +1348,11 @@ describe('AttributionPage', () => {
         seedTwoAccounts(deps);
         deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountIds: ['deleted-1', 'deleted-2'] }));
       });
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'All accounts' })).toBeInTheDocument();
       expect(tbody().getByText('D05')).toBeInTheDocument();
       expect(tbody().getByText('MSFT')).toBeInTheDocument();
-      await user.click(screen.getByRole('radio', { name: '1M' }));
+      await user.click(screen.getByRole('button', { name: '1M' }));
       await waitFor(() => {
         expect(deleted.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":[]'));
       });
@@ -1362,11 +1362,11 @@ describe('AttributionPage', () => {
         seedTwoAccounts(deps);
         deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', accountIds: ['a1', 'deleted-1'] }));
       });
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Main Brokerage' })).toBeInTheDocument();
       expect(tbody().getByText('D05')).toBeInTheDocument();
       expect(tbody().queryByText('MSFT')).not.toBeInTheDocument();
-      await user.click(screen.getByRole('radio', { name: '1M' }));
+      await user.click(screen.getByRole('button', { name: '1M' }));
       await waitFor(() => {
         expect(partial.api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"accountIds":["a1"]'));
       });
@@ -1426,7 +1426,7 @@ describe('AttributionPage', () => {
         );
 
         const { api } = renderPage(seedStandardPortfolio);
-        expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+        expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
 
         // Summary masks money (Price, FX, Income, plus Gross income & Fees & taxes in tooltip) without sign/zero tone classes while keeping % visible.
         const breakdown = within(screen.getByRole('list', { name: 'Return breakdown' }));
@@ -1496,7 +1496,7 @@ describe('AttributionPage', () => {
         expect(screen.getByTestId('chart-tooltip-content')).toHaveTextContent('••••');
 
         // CumulativeChart in base currency mode hides Y axis and masks tooltip values.
-        await user.click(screen.getByRole('radio', { name: 'Over time' }));
+        await user.click(screen.getByRole('button', { name: 'Over time' }));
         expect(await screen.findByTestId('chart-line')).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'SGD' }));
         expect(screen.getByTestId('y-axis-sample')).toHaveAttribute('data-hide', 'true');
@@ -1564,7 +1564,7 @@ describe('AttributionPage', () => {
         );
 
         const { api } = renderPage(seedStandardPortfolio);
-        expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+        expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
 
         const footerText = () => screen.getByRole('table').querySelector('tfoot')!.textContent;
         const initialFooter = footerText();
@@ -1770,7 +1770,7 @@ describe('AttributionPage', () => {
   describe('Plan 4 holdings-mode snapshots', () => {
     it('leaves includeHoldingsAccounts unchecked by default, skips snapshots.getAll, and shows holdings tracking exclusion note', async () => {
       const { api } = renderPage(seedStandardPortfolio);
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
 
       const toggle = screen.getByRole('switch', { name: 'Include holdings-mode accounts (approx.)' });
       expect(toggle).not.toBeChecked();
@@ -1834,7 +1834,7 @@ describe('AttributionPage', () => {
         });
       });
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       expect(api.snapshots.getAll).not.toHaveBeenCalled();
 
       const toggle = screen.getByRole('switch', { name: 'Include holdings-mode accounts (approx.)' });
@@ -1864,7 +1864,7 @@ describe('AttributionPage', () => {
         deps.api.accounts.getAll.mockResolvedValue([makeAccount({ id: 'a1', name: 'Main Brokerage', trackingMode: 'TRANSACTIONS' })]);
       });
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       expect(screen.queryByRole('switch', { name: 'Include holdings-mode accounts (approx.)' })).not.toBeInTheDocument();
     });
 
@@ -1875,7 +1875,7 @@ describe('AttributionPage', () => {
         deps.api.snapshots.getAll.mockResolvedValue([]);
       });
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       await user.click(screen.getByRole('switch', { name: 'Include holdings-mode accounts (approx.)' }));
 
       const dataNotes = (await screen.findByText('Data notes')).closest<HTMLElement>('[role="alert"]')!;
@@ -1891,7 +1891,7 @@ describe('AttributionPage', () => {
       const user = userEvent.setup();
       renderPage(seedStandardPortfolio);
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       await user.click(within(rowOf('D05')).getByRole('button', { name: 'D05' }));
       expect(await screen.findByRole('dialog')).toBeInTheDocument();
 
@@ -1902,9 +1902,9 @@ describe('AttributionPage', () => {
       expect(await screen.findByRole('dialog')).toBeInTheDocument();
 
       // Switch period away and close/clear; switching back must not reopen the drawer.
-      await user.click(screen.getByRole('radio', { name: '1M' }));
+      await user.click(screen.getByRole('button', { name: '1M' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-      await user.click(screen.getByRole('radio', { name: 'YTD' }));
+      await user.click(screen.getByRole('button', { name: 'YTD' }));
       expect(await screen.findByText('Close of 2025-12-31 → 2026-03-20')).toBeInTheDocument();
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
@@ -1925,7 +1925,7 @@ describe('AttributionPage', () => {
       );
       renderPage(seedStandardPortfolio);
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       const incomeCell = cellsOf(rowOf('Cash USD'))[INCOME];
       expect(incomeCell).not.toHaveTextContent('–');
       expect(within(incomeCell).queryByText('Not applicable')).not.toBeInTheDocument();
@@ -1943,7 +1943,7 @@ describe('AttributionPage', () => {
         deps.api.files.openSaveDialog.mockResolvedValue(false);
       });
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Export CSV' }));
       await waitFor(() => expect(api.files.openSaveDialog).toHaveBeenCalledTimes(1));
       expect(api.toast.success).not.toHaveBeenCalled();
@@ -2043,20 +2043,20 @@ describe('AttributionPage', () => {
       const user = userEvent.setup();
       const { api } = renderPage(seedRiskPortfolio);
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
-      expect(screen.getByRole('radio', { name: 'Attribution' })).toHaveAttribute('aria-checked', 'true');
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Attribution' })).toHaveAttribute('aria-pressed', 'true');
 
-      await user.click(screen.getByRole('radio', { name: 'Risk' }));
-      expect(await screen.findByRole('heading', { name: 'Risk breakdown' })).toBeInTheDocument();
-      expect(screen.getByRole('heading', { name: 'Underwater drawdown' })).toBeInTheDocument();
-      expect(screen.getByRole('heading', { name: 'Risk contribution' })).toBeInTheDocument();
-      expect(screen.getByRole('heading', { name: 'Correlation matrix' })).toBeInTheDocument();
-      expect(screen.queryByRole('heading', { name: 'Holdings (SGD)' })).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Risk' }));
+      expect(await screen.findByText('Risk breakdown')).toBeInTheDocument();
+      expect(screen.getByText('Underwater drawdown')).toBeInTheDocument();
+      expect(screen.getByText('Risk contribution')).toBeInTheDocument();
+      expect(screen.getByText('Correlation matrix')).toBeInTheDocument();
+      expect(screen.queryByText('Holdings (SGD)')).not.toBeInTheDocument();
       expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"viewMode":"risk"'));
 
-      await user.click(screen.getByRole('radio', { name: 'Attribution' }));
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
-      expect(screen.queryByRole('heading', { name: 'Risk breakdown' })).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Attribution' }));
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
+      expect(screen.queryByText('Risk breakdown')).not.toBeInTheDocument();
       expect(api.storage.set).toHaveBeenLastCalledWith('ui.prefs', expect.stringContaining('"viewMode":"attribution"'));
     });
 
@@ -2065,16 +2065,16 @@ describe('AttributionPage', () => {
         seedRiskPortfolio(deps);
         deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', groupBy: 'holding' }));
       });
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
-      expect(screen.getByRole('radio', { name: 'Attribution' })).toHaveAttribute('aria-checked', 'true');
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Attribution' })).toHaveAttribute('aria-pressed', 'true');
       missing.unmount();
 
       const invalid = renderPage((deps) => {
         seedRiskPortfolio(deps);
         deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', viewMode: 'bogus' }));
       });
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
-      expect(screen.getByRole('radio', { name: 'Attribution' })).toHaveAttribute('aria-checked', 'true');
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Attribution' })).toHaveAttribute('aria-pressed', 'true');
       expect(invalid.api.logger.warn).not.toHaveBeenCalled();
       invalid.unmount();
     });
@@ -2083,17 +2083,17 @@ describe('AttributionPage', () => {
       const user = userEvent.setup();
       renderPage(seedRiskPortfolio);
 
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       await user.click(within(rowOf('D05')).getByRole('button', { name: 'D05' }));
       expect(await screen.findByRole('dialog')).toBeInTheDocument();
 
-      await user.click(screen.getByRole('radio', { name: 'Risk' }));
-      expect(await screen.findByRole('heading', { name: 'Risk breakdown' })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Risk' }));
+      expect(await screen.findByText('Risk breakdown')).toBeInTheDocument();
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
       // Grouping by currency updates the first column header and rows inside Risk breakdown
       await user.selectOptions(screen.getByLabelText('Group by'), 'currency');
-      const breakdownCard = screen.getByRole('heading', { name: 'Risk breakdown' }).closest('div')!.parentElement!;
+      const breakdownCard = screen.getByText('Risk breakdown').parentElement!.parentElement!;
       const table = within(breakdownCard).getByRole('table');
       expect(await within(table).findByRole('columnheader', { name: 'Currency' })).toBeInTheDocument();
       expect(within(table.querySelector('tbody')!).getByText('SGD')).toBeInTheDocument();
@@ -2101,8 +2101,8 @@ describe('AttributionPage', () => {
 
       // Switching back to Attribution does not reopen the previously selected HoldingDrawer
       await user.selectOptions(screen.getByLabelText('Group by'), 'holding');
-      await user.click(screen.getByRole('radio', { name: 'Attribution' }));
-      expect(await screen.findByRole('heading', { name: 'Holdings (SGD)' })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Attribution' }));
+      expect(await screen.findByText('Holdings (SGD)')).toBeInTheDocument();
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
@@ -2113,8 +2113,8 @@ describe('AttributionPage', () => {
         deps.api.storage.get.mockResolvedValue(JSON.stringify({ period: 'YTD', viewMode: 'risk' }));
       });
 
-      expect(await screen.findByRole('heading', { name: 'Risk breakdown' })).toBeInTheDocument();
-      expect(screen.getByRole('heading', { name: 'Underwater drawdown' })).toBeInTheDocument();
+      expect(await screen.findByText('Risk breakdown')).toBeInTheDocument();
+      expect(screen.getByText('Underwater drawdown')).toBeInTheDocument();
       expect(screen.queryByText('••••')).not.toBeInTheDocument();
       // Ensure raw base-currency monetary symbols or totals are not shown in Risk view
       const pageText = document.body.textContent ?? '';

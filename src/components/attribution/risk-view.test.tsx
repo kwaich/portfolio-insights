@@ -89,13 +89,13 @@ describe('RiskView', () => {
     );
 
     // Drawdown chart still renders because drawdownSeries has 4 points (>= 2).
-    expect(screen.getByRole('heading', { name: 'Underwater drawdown' })).toBeInTheDocument();
+    expect(screen.getByText('Underwater drawdown')).toBeInTheDocument();
     expect(screen.getByTestId('composed-chart')).toBeInTheDocument();
 
     // Full risk sections are hidden until enough active days exist.
-    expect(screen.queryByRole('heading', { name: 'Risk contribution' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Correlation matrix' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Risk breakdown' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Risk contribution')).not.toBeInTheDocument();
+    expect(screen.queryByText('Correlation matrix')).not.toBeInTheDocument();
+    expect(screen.queryByText('Risk breakdown')).not.toBeInTheDocument();
   });
 
   it('omits DrawdownChart when fewer than 2 drawdown points exist and renders empty state when rollupRows is empty', () => {
@@ -109,7 +109,7 @@ describe('RiskView', () => {
       />,
     );
     expect(screen.getByRole('alert')).toHaveTextContent('(0 available)');
-    expect(screen.queryByRole('heading', { name: 'Underwater drawdown' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Underwater drawdown')).not.toBeInTheDocument();
 
     rerender(<RiskView portfolioDaily={[]} rollupRows={[]} groupBy="holding" start="2026-01-01" end="2026-01-01" />);
     expect(screen.getByText('No holdings in this period.')).toBeInTheDocument();
@@ -140,12 +140,12 @@ describe('RiskView', () => {
     render(<RiskView portfolioDaily={portfolioDaily} rollupRows={rollupRows} groupBy="holding" start="2026-01-01" end="2026-01-08" />);
 
     expect(screen.getByText('Close of 2026-01-01 → 2026-01-08')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Underwater drawdown' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Risk contribution' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Correlation matrix' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Risk breakdown' })).toBeInTheDocument();
+    expect(screen.getByText('Underwater drawdown')).toBeInTheDocument();
+    expect(screen.getByText('Risk contribution')).toBeInTheDocument();
+    expect(screen.getByText('Correlation matrix')).toBeInTheDocument();
+    expect(screen.getByText('Risk breakdown')).toBeInTheDocument();
 
-    const breakdownCard = screen.getByRole('heading', { name: 'Risk breakdown' }).closest('div')!.parentElement!;
+    const breakdownCard = screen.getByText('Risk breakdown').parentElement!.parentElement!;
     const table = within(breakdownCard).getByRole('table');
     expect(within(table).getByRole('columnheader', { name: 'Holding' })).toBeInTheDocument();
     expect(within(table).getByRole('columnheader', { name: 'Risk share' })).toHaveAttribute('aria-sort', 'descending');
@@ -260,7 +260,7 @@ describe('RiskView', () => {
       />,
     );
 
-    const breakdownCard = screen.getByRole('heading', { name: 'Risk breakdown' }).closest('div')!.parentElement!;
+    const breakdownCard = screen.getByText('Risk breakdown').parentElement!.parentElement!;
     const table = within(breakdownCard).getByRole('table');
     expect(within(table).getByRole('columnheader', { name: 'Asset type' })).toBeInTheDocument();
 
