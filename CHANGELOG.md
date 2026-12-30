@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-30
+
+### Added
+
+- Mocked-SDK Playwright E2E test suite (`pnpm test:e2e`, `playwright.config.ts`, `e2e/portfolio-insights.spec.ts`) reusing the existing `.agents/skills/update-screenshot/preview/` harness and running in `.github/workflows/ci.yml`
+- `SummaryCard` now displays `ROI` (return on cost) and surfaces Wealthfolio's `twr.unavailableReason` inside the `Wealthfolio TWR` tooltip when TWR is unavailable on mixed transaction/holdings scopes
+
+### Changed
+
+- `fmtUnsignedPct` (`signDisplay: 'auto'`) replaces signed percentage formatting for `Avg weight` (table & `HoldingDrawer`) and `Volatility` (`SummaryCard`) so non-directional metrics omit the leading `+`
+- Tightened holdings table padding (`px-2.5`) and holding subtitle truncation (`max-w-[180px]` + inline `maxWidth`) so all 11 columns fit cleanly at `1280px` inside Wealthfolio's sidebar layout without clipping `Return`
+- `ContributionChart` now adapts `<YAxis>` width via `ResizeObserver` (`100px` below `520px`, `190px` on desktop) and truncates labels cleanly on narrow screens; period toggle bar scrolls horizontally inside `max-w-full overflow-x-auto` on mobile (`390px`)
+
+### Fixed
+
+- Supported Wealthfolio `3.14+` nested `performance.calculateSummary().returns` view objects (`twr.{period,annualized}`, `moneyWeighted.{period,annualized}`, `returnOnCost.period`) while preserving fallback support for `3.9–3.13` flat fields — fixes `Wealthfolio TWR NaN%` and restores `IRR`/`Annualized TWR` in Wealthfolio `3.14+`
+- Guarded `fmtPct`/`fmtUnsignedPct` with `Number.isFinite(n)` and normalized `calculateSummary` numeric fields via `toFiniteNumber()` so non-finite values always render `n/a` / `–`
+- Added `interval={0}` on `ContributionChart`'s category `<YAxis>` so Recharts never auto-skips alternating holding labels
+- Disabled Recharts series animation (`isAnimationActive={false}`) on `ContributionChart` (`Bar`/`Scatter`) and `CumulativeChart` (`Area`/`Line`) so net-contribution dots never detach from bars during resize or unit toggles and cumulative curves render immediately without mid-sweep clipping
+- Guarded `loadBase` against `null`/`undefined` responses from `api.assets.getProfile(id)` by recording a `profileErrors` warning instead of throwing
+
 ## [1.2.0] - 2026-12-30
 
 ### Added
