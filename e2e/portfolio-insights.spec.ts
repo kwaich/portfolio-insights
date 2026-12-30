@@ -20,7 +20,7 @@ test.describe('Portfolio Insights (mocked SDK)', () => {
     await expect(page.getByRole('button', { name: /IRR/ })).toContainText('+8.54%');
 
     // Risk tooltip shows unsigned Volatility and signed Max drawdown.
-    await page.getByRole('button', { name: 'Risk' }).focus();
+    await page.getByRole('list', { name: 'Return breakdown' }).locator('..').getByRole('button', { name: 'Risk' }).focus();
     const riskTooltip = page.getByRole('tooltip');
     await expect(riskTooltip).toContainText('11.40%');
     await expect(riskTooltip).not.toContainText('+11.40%');

@@ -33,37 +33,40 @@
 
 ## File Structure
 
-| File | Responsibility |
-| --- | --- |
-| `src/lib/attribution/risk.ts` (create) | Pure risk engine: `MIN_RISK_DAYS`, `MIN_VAR_DAYS`, `ANNUALIZATION_DAYS`, `computeRiskReport(...)` returning Euler volatility attribution, correlation matrix, underwater drawdown series & stats, and historical 95% VaR/CVaR. |
-| `src/lib/attribution/risk.test.ts` (create) | Unit tests for Euler sum identity, hedging/negative risk share, zero-variance cash, wipeout clamping, drawdown recovery/unrecovered episodes, VaR/CVaR threshold, and insufficient-data guards (Review Focus #1–#5). |
-| `src/lib/attribution/rollup.ts` (modify) | Add `daily: DailyPoint[]` to `RollupRow` across all 5 `GroupBy` modes (`holding`, `currency`, `assetType`, `account`, `accountGroup`). |
-| `src/lib/attribution/rollup.test.ts` (modify) | Add assertions proving `∑_g daily_g[i].gain === result.daily[i].gain` for every day in every group mode (Review Focus #5). |
-| `src/components/attribution/risk-summary-card.tsx` (create) | Headline (top risk driver & diversification) + KPI row (Annualized vol, Max drawdown + dates, Current drawdown, Diversification ratio/benefit, 95% daily VaR/CVaR, Active days) with tooltips. |
-| `src/components/attribution/risk-summary-card.test.tsx` (create) | Unit tests for normal, flat-portfolio, unrecovered drawdown, and `< 20`-day VaR states (Review Focus #3 & #4). |
-| `src/components/attribution/drawdown-chart.tsx` (create) | Underwater drawdown `ComposedChart` + `Area` (`<= 0%`), `ReferenceLine` at `0%`, tight `niceAxis` Y-domain pinned at `0`, tooltip showing date, drawdown %, and peak date. |
-| `src/components/attribution/drawdown-chart.test.tsx` (create) | Unit tests for axis domain, tooltip, zero-drawdown flat series, and empty-series guard. |
-| `src/components/attribution/risk-contribution-chart.tsx` (create) | Horizontal diverging `ComposedChart` (`layout="vertical"`, `stackOffset="sign"`) showing `Risk share (%)` or `Vol contribution (pp)` bars + `Avg weight (%)` `Scatter` dot, Top 6 / Bottom 6 collapse above 12 rows, `ResizeObserver` responsive Y-axis. |
-| `src/components/attribution/risk-contribution-chart.test.tsx` (create) | Unit tests for unit toggle, negative hedge bar, weight marker, collapse/expand, and legend/tooltip filtering. |
-| `src/components/attribution/correlation-matrix.tsx` (create) | Accessible HTML `<table>` heatmap capped at top 12 rows by `|riskSharePct|`, theme-safe opacity overlay (`bg-success`/`bg-destructive` `<span style={{ opacity }} />`, no `color-mix()`), keyboard-focusable tooltip buttons, `–` for `null` cells. |
-| `src/components/attribution/correlation-matrix.test.tsx` (create) | Unit tests for matrix symmetry, `null` cash cells, >12 row cap notice, and tooltip values (Review Focus #2). |
-| `src/components/attribution/risk-view.tsx` (create) | Orchestrates `computeRiskReport`, insufficient-data alert (`obsCount < 5`), `RiskSummaryCard`, `DrawdownChart`, `RiskContributionChart`, `CorrelationMatrix`, and sortable `RiskTable` with footer totals. |
-| `src/components/attribution/risk-view.test.tsx` (create) | Component tests for sorting, insufficient-data alert, null-pinned sort, and footer totals matching portfolio metrics. |
-| `src/pages/attribution-page.tsx` (modify) | Add `viewMode: 'attribution' | 'risk'` to `Prefs` (default `'attribution'`), `AnimatedToggleGroup` (`aria-label="Report view"`), render `RiskView` when `'risk'`, clear drawer selection when switching views. |
-| `src/pages/attribution-page.test.tsx` (modify) | Integration tests for `Attribution` ↔ `Risk` toggle, preference persistence, `Group by` propagation, balance-hidden rendering, and `< 5`-day fallback (Review Focus #4). |
-| `e2e/portfolio-insights.spec.ts` (modify) | Add one Playwright E2E test exercising the `Risk` view and verifying zero `NaN`/`undefined`/console errors. |
+| File                                                                   | Responsibility                                                                                                                                                                                                                                           |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/lib/attribution/risk.ts` (create)                                 | Pure risk engine: `MIN_RISK_DAYS`, `MIN_VAR_DAYS`, `ANNUALIZATION_DAYS`, `computeRiskReport(...)` returning Euler volatility attribution, correlation matrix, underwater drawdown series & stats, and historical 95% VaR/CVaR.                           |
+| `src/lib/attribution/risk.test.ts` (create)                            | Unit tests for Euler sum identity, hedging/negative risk share, zero-variance cash, wipeout clamping, drawdown recovery/unrecovered episodes, VaR/CVaR threshold, and insufficient-data guards (Review Focus #1–#5).                                     |
+| `src/lib/attribution/rollup.ts` (modify)                               | Add `daily: DailyPoint[]` to `RollupRow` across all 5 `GroupBy` modes (`holding`, `currency`, `assetType`, `account`, `accountGroup`).                                                                                                                   |
+| `src/lib/attribution/rollup.test.ts` (modify)                          | Add assertions proving `∑_g daily_g[i].gain === result.daily[i].gain` for every day in every group mode (Review Focus #5).                                                                                                                               |
+| `src/components/attribution/risk-summary-card.tsx` (create)            | Headline (top risk driver & diversification) + KPI row (Annualized vol, Max drawdown + dates, Current drawdown, Diversification ratio/benefit, 95% daily VaR/CVaR, Active days) with tooltips.                                                           |
+| `src/components/attribution/risk-summary-card.test.tsx` (create)       | Unit tests for normal, flat-portfolio, unrecovered drawdown, and `< 20`-day VaR states (Review Focus #3 & #4).                                                                                                                                           |
+| `src/components/attribution/drawdown-chart.tsx` (create)               | Underwater drawdown `ComposedChart` + `Area` (`<= 0%`), `ReferenceLine` at `0%`, tight `niceAxis` Y-domain pinned at `0`, tooltip showing date, drawdown %, and peak date.                                                                               |
+| `src/components/attribution/drawdown-chart.test.tsx` (create)          | Unit tests for axis domain, tooltip, zero-drawdown flat series, and empty-series guard.                                                                                                                                                                  |
+| `src/components/attribution/risk-contribution-chart.tsx` (create)      | Horizontal diverging `ComposedChart` (`layout="vertical"`, `stackOffset="sign"`) showing `Risk share (%)` or `Vol contribution (pp)` bars + `Avg weight (%)` `Scatter` dot, Top 6 / Bottom 6 collapse above 12 rows, `ResizeObserver` responsive Y-axis. |
+| `src/components/attribution/risk-contribution-chart.test.tsx` (create) | Unit tests for unit toggle, negative hedge bar, weight marker, collapse/expand, and legend/tooltip filtering.                                                                                                                                            |
+| `src/components/attribution/correlation-matrix.tsx` (create)           | Accessible HTML `<table>` heatmap capped at top 12 rows by `                                                                                                                                                                                             | riskSharePct                                                                                                                                                              | `, theme-safe opacity overlay (`bg-success`/`bg-destructive` `<span style={{ opacity }} />`, no `color-mix()`), keyboard-focusable tooltip buttons, `–`for`null` cells. |
+| `src/components/attribution/correlation-matrix.test.tsx` (create)      | Unit tests for matrix symmetry, `null` cash cells, >12 row cap notice, and tooltip values (Review Focus #2).                                                                                                                                             |
+| `src/components/attribution/risk-view.tsx` (create)                    | Orchestrates `computeRiskReport`, insufficient-data alert (`obsCount < 5`), `RiskSummaryCard`, `DrawdownChart`, `RiskContributionChart`, `CorrelationMatrix`, and sortable `RiskTable` with footer totals.                                               |
+| `src/components/attribution/risk-view.test.tsx` (create)               | Component tests for sorting, insufficient-data alert, null-pinned sort, and footer totals matching portfolio metrics.                                                                                                                                    |
+| `src/pages/attribution-page.tsx` (modify)                              | Add `viewMode: 'attribution'                                                                                                                                                                                                                             | 'risk'`to`Prefs`(default`'attribution'`), `AnimatedToggleGroup` (`aria-label="Report view"`), render `RiskView`when`'risk'`, clear drawer selection when switching views. |
+| `src/pages/attribution-page.test.tsx` (modify)                         | Integration tests for `Attribution` ↔ `Risk` toggle, preference persistence, `Group by` propagation, balance-hidden rendering, and `< 5`-day fallback (Review Focus #4).                                                                                 |
+| `e2e/portfolio-insights.spec.ts` (modify)                              | Add one Playwright E2E test exercising the `Risk` view and verifying zero `NaN`/`undefined`/console errors.                                                                                                                                              |
 
 ---
 
 ### Task 1: Pure risk calculation engine (`src/lib/attribution/risk.ts`)
 
 **Files:**
+
 - Create: `src/lib/attribution/risk.ts`
 - Test: `src/lib/attribution/risk.test.ts`
 
 **Interfaces:**
+
 - Consumes: `DailyPoint`, `PortfolioDailyPoint` from `./types`
 - Produces:
+
   ```ts
   export const ANNUALIZATION_DAYS = 365;
   export const MIN_RISK_DAYS = 5;
@@ -135,10 +138,7 @@
     cvar95Pct: number | null;
   }
 
-  export function computeRiskReport(params: {
-    portfolioDaily: PortfolioDailyPoint[];
-    groups: RiskGroupInput[];
-  }): RiskReport;
+  export function computeRiskReport(params: { portfolioDaily: PortfolioDailyPoint[]; groups: RiskGroupInput[] }): RiskReport;
   ```
 
 - [ ] **Step 1: Write failing tests in `src/lib/attribution/risk.test.ts`**
@@ -186,10 +186,12 @@
 ### Task 2: Attach `daily` series to `RollupRow` (`src/lib/attribution/rollup.ts`)
 
 **Files:**
+
 - Modify: `src/lib/attribution/rollup.ts:1-260`
 - Test: `src/lib/attribution/rollup.test.ts`
 
 **Interfaces:**
+
 - Consumes: `DailyPoint` from `./types`
 - Produces: `RollupRow` extended with `daily: DailyPoint[]` for every `GroupBy` mode (`holding`, `currency`, `assetType`, `account`, `accountGroup`).
 
@@ -230,12 +232,14 @@
 ### Task 3: `RiskSummaryCard` and `DrawdownChart`
 
 **Files:**
+
 - Create: `src/components/attribution/risk-summary-card.tsx`
 - Create: `src/components/attribution/risk-summary-card.test.tsx`
 - Create: `src/components/attribution/drawdown-chart.tsx`
 - Create: `src/components/attribution/drawdown-chart.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `RiskReport` from `../../lib/attribution/risk`; `fmtPct`, `fmtUnsignedPct`, `niceAxis`, `clampZero` from `../../lib/format`
 - Produces:
   - `export function RiskSummaryCard({ report, start, end }: { report: RiskReport; start: string; end: string }): JSX.Element`
@@ -292,12 +296,14 @@
 ### Task 4: `RiskContributionChart` and `CorrelationMatrix`
 
 **Files:**
+
 - Create: `src/components/attribution/risk-contribution-chart.tsx`
 - Create: `src/components/attribution/risk-contribution-chart.test.tsx`
 - Create: `src/components/attribution/correlation-matrix.tsx`
 - Create: `src/components/attribution/correlation-matrix.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `RiskRow`, `CorrelationMatrixData` from `../../lib/attribution/risk`; `niceAxis`, `clampZero`, `fmtPct`, `fmtUnsignedPct` from `../../lib/format`
 - Produces:
   - `export function RiskContributionChart({ rows, unit, onUnitChange }: { rows: RiskRow[]; unit?: 'share' | 'vol'; onUnitChange?: (u: 'share' | 'vol') => void }): JSX.Element`
@@ -354,12 +360,14 @@
 ### Task 5: `RiskView` container and `AttributionPage` integration
 
 **Files:**
+
 - Create: `src/components/attribution/risk-view.tsx`
 - Create: `src/components/attribution/risk-view.test.tsx`
 - Modify: `src/pages/attribution-page.tsx`
 - Modify: `src/pages/attribution-page.test.tsx`
 
 **Interfaces:**
+
 - Consumes:
   - `computeRiskReport`, `MIN_RISK_DAYS` from `../../lib/attribution/risk`
   - `RollupRow`, `GroupBy` from `../../lib/attribution/rollup`
@@ -421,9 +429,11 @@
 ### Task 6: E2E test & full verification
 
 **Files:**
+
 - Modify: `e2e/portfolio-insights.spec.ts`
 
 **Interfaces:**
+
 - Consumes: built bundle `dist/addon.js` loaded by `.agents/skills/update-screenshot/preview/`
 
 - [ ] **Step 1: Add Playwright E2E test for the Risk view in `e2e/portfolio-insights.spec.ts`**
