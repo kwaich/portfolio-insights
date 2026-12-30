@@ -160,13 +160,29 @@ export function RiskView({
 function RiskTable({ report, groupBy }: { report: RiskReport; groupBy: GroupBy }): JSX.Element {
   const [sort, setSort] = useState<{ key: RiskSortKey; desc: boolean }>({ key: 'riskSharePct', desc: true });
 
-  const columns: { key: RiskSortKey; label: string }[] = [
+  const columns: { key: RiskSortKey; label: string; title?: string }[] = [
     { key: 'label', label: GROUP_LABELS[groupBy] },
     { key: 'averageWeightPct', label: 'Avg weight' },
-    { key: 'riskSharePct', label: 'Risk share' },
-    { key: 'volContributionPp', label: 'Vol contribution' },
-    { key: 'standaloneVolPct', label: 'Standalone vol' },
-    { key: 'riskMinusWeightPp', label: 'Risk − weight' },
+    {
+      key: 'riskSharePct',
+      label: 'Risk share',
+      title: 'Share of total portfolio volatility (Euler decomposition; negative values hedge risk)',
+    },
+    {
+      key: 'volContributionPp',
+      label: 'Vol contribution',
+      title: 'Euler contribution to annualized portfolio volatility (sums to portfolio volatility)',
+    },
+    {
+      key: 'standaloneVolPct',
+      label: 'Standalone vol',
+      title: "Annualized volatility of this group's weight-scaled portfolio return contribution (in pp), before diversification",
+    },
+    {
+      key: 'riskMinusWeightPp',
+      label: 'Risk − weight',
+      title: 'Risk share minus average capital weight (positive = driving more risk than weight)',
+    },
   ];
 
   const sortedRows = useMemo<RiskRow[]>(() => {
@@ -206,6 +222,7 @@ function RiskTable({ report, groupBy }: { report: RiskReport; groupBy: GroupBy }
                 >
                   <button
                     type="button"
+                    title={c.title}
                     className="inline-flex items-center gap-1 hover:underline"
                     onClick={() => setSort((s) => ({ key: c.key, desc: s.key === c.key ? !s.desc : c.key !== 'label' }))}
                   >

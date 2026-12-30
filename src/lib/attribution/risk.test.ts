@@ -630,4 +630,32 @@ describe('computeRiskReport', () => {
     expect(report.currentDrawdownDays).toBe(4);
     expect(report.longestUnderwaterDays).toBe(4);
   });
+
+  it('recognizes exact recovery to prior peak despite IEEE-754 compounding noise', () => {
+    // $100 -> $95 (-5%) -> $100 (+5/95 = +0.05263157894736842) yields 0.9999999999999999 in IEEE-754.
+    const fixture = buildFixture({
+      groups: [
+        {
+          key: 'asset:A',
+          label: 'Asset A',
+          kind: 'asset',
+          averageWeightPct: 100,
+          startValue: 100,
+          dailyGains: [-5, 5, 0, 0, 0, 0],
+        },
+      ],
+      portfolioValues: [100, 95, 100, 100, 100, 100, 100],
+    });
+    const report = computeRiskReport(fixture);
+
+    expect(report.maxDrawdownPct).toBeCloseTo(-5, 9);
+    expect(report.maxDrawdownPeakDate).toBe('2026-01-01');
+    expect(report.maxDrawdownTroughDate).toBe('2026-01-02');
+    expect(report.maxDrawdownRecoveryDate).toBe('2026-01-03');
+    expect(report.maxDrawdownDurationDays).toBe(2);
+    expect(report.longestUnderwaterDays).toBe(2);
+    expect(report.currentDrawdownPct).toBe(0);
+    expect(report.currentDrawdownDays).toBe(0);
+    expect(report.drawdownSeries.slice(2).every((p) => p.drawdownPct === 0)).toBe(true);
+  });
 });

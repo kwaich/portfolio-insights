@@ -148,6 +148,8 @@ describe('RiskView', () => {
     const breakdownCard = screen.getByText('Risk breakdown').parentElement!.parentElement!;
     const table = within(breakdownCard).getByRole('table');
     expect(within(table).getByRole('columnheader', { name: 'Holding' })).toBeInTheDocument();
+    expect(within(table).getByRole('columnheader', { name: 'Standalone vol' })).toBeInTheDocument();
+    expect(within(table).getByRole('button', { name: 'Standalone vol' })).toHaveAttribute('title', expect.stringMatching(/weight-scaled/i));
     expect(within(table).getByRole('columnheader', { name: 'Risk share' })).toHaveAttribute('aria-sort', 'descending');
 
     const bodyRows = within(table.querySelector('tbody')!).getAllByRole('row');

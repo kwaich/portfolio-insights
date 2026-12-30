@@ -56,7 +56,8 @@ export function CorrelationMatrix({ matrix, riskRows }: { matrix: CorrelationMat
                   <th
                     key={col.key}
                     scope="col"
-                    className="text-muted-foreground max-w-24 truncate px-2 py-2 text-center font-medium"
+                    className="text-muted-foreground truncate px-2 py-2 text-center font-medium"
+                    style={{ maxWidth: '6rem' }}
                     title={col.label}
                   >
                     {col.label}

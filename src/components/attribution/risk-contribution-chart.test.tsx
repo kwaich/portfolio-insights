@@ -115,7 +115,7 @@ describe('RiskContributionChart', () => {
     expect(onUnitChange).toHaveBeenCalledWith('vol');
   });
 
-  it('collapses portfolios with > 12 active rows to Top 6 / Bottom 6 + Other (k) and expands on Show all', async () => {
+  it('collapses all-positive portfolios with > 12 active rows to Top 12 by magnitude + Other (k) and expands on Show all', async () => {
     const user = userEvent.setup();
     const rows: RiskRow[] = [
       makeRiskRow({ key: 'cash:USD', label: 'Cash USD', riskSharePct: 0, averageWeightPct: 5, volContributionPp: 0 }),
@@ -146,18 +146,18 @@ describe('RiskContributionChart', () => {
       'Item 12',
       'Item 11',
       'Item 10',
-      'Other (3)',
+      'Item 9',
+      'Item 8',
+      'Item 7',
       'Item 6',
       'Item 5',
       'Item 4',
-      'Item 3',
-      'Item 2',
-      'Item 1',
+      'Other (3)',
     ]);
-    // Omitted: Item 9, 8, 7 => risk sum 24, weight sum 12
+    // Omitted: Item 3, 2, 1 => risk sum 6, weight sum 3
     const other = defaultData.find((d) => d.name === 'Other (3)')!;
-    expect(other.risk).toBeCloseTo(24, 10);
-    expect(other.weight).toBeCloseTo(12, 10);
+    expect(other.risk).toBeCloseTo(6, 10);
+    expect(other.weight).toBeCloseTo(3, 10);
 
     await user.click(screen.getByRole('button', { name: 'Show all (15)' }));
     const expandedData = JSON.parse(screen.getByTestId('composed-chart').dataset.chartData!) as Array<{ name: string }>;
@@ -166,6 +166,81 @@ describe('RiskContributionChart', () => {
 
     await user.click(screen.getByRole('button', { name: 'Show top & bottom' }));
     expect(JSON.parse(screen.getByTestId('composed-chart').dataset.chartData!)).toHaveLength(13);
+  });
+
+  it('collapses portfolios with >= 6 positives and >= 6 negatives to Top 6 + Other (k) + Bottom 6', () => {
+    const rows: RiskRow[] = [
+      ...Array.from({ length: 8 }, (_, idx) => {
+        const n = idx + 1;
+        return makeRiskRow({ key: `p:${n}`, label: `Pos ${n}`, riskSharePct: n * 5, averageWeightPct: 5, volContributionPp: n * 0.5 });
+      }),
+      ...Array.from({ length: 7 }, (_, idx) => {
+        const n = idx + 1;
+        return makeRiskRow({ key: `n:${n}`, label: `Neg ${n}`, riskSharePct: -n * 2, averageWeightPct: 5, volContributionPp: -n * 0.2 });
+      }),
+    ];
+
+    render(<RiskContributionChart rows={rows} />);
+
+    const defaultData = JSON.parse(screen.getByTestId('composed-chart').dataset.chartData!) as Array<{
+      name: string;
+      risk: number;
+      weight: number | null;
+    }>;
+    expect(defaultData.map((d) => d.name)).toEqual([
+      'Pos 8',
+      'Pos 7',
+      'Pos 6',
+      'Pos 5',
+      'Pos 4',
+      'Pos 3',
+      'Other (3)',
+      'Neg 2',
+      'Neg 3',
+      'Neg 4',
+      'Neg 5',
+      'Neg 6',
+      'Neg 7',
+    ]);
+    // Omitted: Pos 2 (10), Pos 1 (5), Neg 1 (-2) => risk sum 13, weight sum 15
+    const other = defaultData.find((d) => d.name === 'Other (3)')!;
+    expect(other.risk).toBeCloseTo(13, 10);
+    expect(other.weight).toBeCloseTo(15, 10);
+  });
+
+  it('keeps large-magnitude negative hedges visible after Other (k) when fewer than 6 negatives exist', () => {
+    const rows: RiskRow[] = [
+      ...Array.from({ length: 12 }, (_, idx) => {
+        const n = idx + 1; // 1..12
+        return makeRiskRow({ key: `p:${n}`, label: `Pos ${n}`, riskSharePct: n, averageWeightPct: 5, volContributionPp: n * 0.1 });
+      }),
+      makeRiskRow({ key: 'h:1', label: 'Hedge A', riskSharePct: -15, averageWeightPct: 10, volContributionPp: -1.5 }),
+      makeRiskRow({ key: 'h:2', label: 'Hedge B', riskSharePct: -20, averageWeightPct: 10, volContributionPp: -2.0 }),
+    ];
+
+    render(<RiskContributionChart rows={rows} />);
+
+    const defaultData = JSON.parse(screen.getByTestId('composed-chart').dataset.chartData!) as Array<{
+      name: string;
+      risk: number;
+    }>;
+    expect(defaultData.map((d) => d.name)).toEqual([
+      'Pos 12',
+      'Pos 11',
+      'Pos 10',
+      'Pos 9',
+      'Pos 8',
+      'Pos 7',
+      'Pos 6',
+      'Pos 5',
+      'Pos 4',
+      'Pos 3',
+      'Other (2)',
+      'Hedge A',
+      'Hedge B',
+    ]);
+    // Omitted: Pos 2 (2), Pos 1 (1) => risk sum 3
+    expect(defaultData.find((d) => d.name === 'Other (2)')!.risk).toBeCloseTo(3, 10);
   });
 
   it('filters out zero-risk-share rows (e.g. base cash) and shows empty message if none remain', () => {

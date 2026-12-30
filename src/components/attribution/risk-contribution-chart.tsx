@@ -135,11 +135,28 @@ export function RiskContributionChart({
       return { chartData: sorted, activeCount: total };
     }
 
-    const top = sorted.slice(0, TOP_BOTTOM_COUNT);
-    const omitted = sorted.slice(TOP_BOTTOM_COUNT, -TOP_BOTTOM_COUNT);
-    const bottom = sorted.slice(-TOP_BOTTOM_COUNT);
+    const positives = sorted.filter((r) => r.risk > 0);
+    const negatives = sorted.filter((r) => r.risk < 0);
+    if (positives.length >= TOP_BOTTOM_COUNT && negatives.length >= TOP_BOTTOM_COUNT) {
+      const top = positives.slice(0, TOP_BOTTOM_COUNT);
+      const bottom = negatives.slice(-TOP_BOTTOM_COUNT);
+      const kept = new Set<ChartRow>([...top, ...bottom]);
+      const omitted = sorted.filter((r) => !kept.has(r));
+      return {
+        chartData: [...top, sumOmitted(omitted, includeWeight), ...bottom],
+        activeCount: total,
+      };
+    }
+
+    const byAbs = [...sorted].sort((a, b) => Math.abs(b.risk) - Math.abs(a.risk) || a.name.localeCompare(b.name));
+    const kept = new Set<ChartRow>(byAbs.slice(0, COLLAPSE_THRESHOLD));
+    const keptSorted = sorted.filter((r) => kept.has(r));
+    const omitted = sorted.filter((r) => !kept.has(r));
+    const otherRow = sumOmitted(omitted, includeWeight);
+    const keptPos = keptSorted.filter((r) => r.risk >= 0);
+    const keptNeg = keptSorted.filter((r) => r.risk < 0);
     return {
-      chartData: [...top, sumOmitted(omitted, includeWeight), ...bottom],
+      chartData: [...keptPos, otherRow, ...keptNeg],
       activeCount: total,
     };
   }, [rows, activeUnit, showAll]);

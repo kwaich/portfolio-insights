@@ -36,6 +36,10 @@ describe('CorrelationMatrix', () => {
     const table = screen.getByRole('table');
     const headers = within(table).getAllByRole('columnheader');
     expect(headers.map((h) => h.textContent)).toEqual(['', 'Equities', 'Bonds', 'Cash']);
+    for (const th of headers.slice(1)) {
+      expect(th).not.toHaveClass('max-w-24');
+      expect(th.style.maxWidth).toBe('6rem');
+    }
 
     const rows = within(table).getAllByRole('row');
     // Header + 3 data rows

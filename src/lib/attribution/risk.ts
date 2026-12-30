@@ -6,6 +6,7 @@ export const MIN_RISK_DAYS = 5;
 export const MIN_VAR_DAYS = 20;
 
 const ANNUALIZATION_FACTOR = Math.sqrt(ANNUALIZATION_DAYS);
+const RECOVERY_EPS = 1e-12;
 
 const normalizeZero = (value: number): number => (value === 0 ? 0 : value);
 
@@ -172,7 +173,7 @@ export function computeRiskReport(params: { portfolioDaily: PortfolioDailyPoint[
     }
 
     wealth = Math.max(0, wealth * (1 + rPort));
-    if (wealth >= peak) {
+    if (wealth >= peak * (1 - RECOVERY_EPS)) {
       if (underwaterStart !== null) {
         const duration = diffDays(underwaterStart, date);
         if (duration > longestUnderwaterDays) longestUnderwaterDays = duration;
@@ -182,7 +183,11 @@ export function computeRiskReport(params: { portfolioDaily: PortfolioDailyPoint[
         }
         underwaterStart = null;
       }
-      peak = wealth;
+      if (wealth > peak) {
+        peak = wealth;
+      } else {
+        wealth = peak;
+      }
       peakDate = date;
     } else if (underwaterStart === null) {
       underwaterStart = peakDate;

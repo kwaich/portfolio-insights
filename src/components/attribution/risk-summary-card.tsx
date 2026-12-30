@@ -22,7 +22,7 @@ export function RiskSummaryCard({ report, start, end }: { report: RiskReport; st
   }
 
   const drawdownSpan =
-    report.maxDrawdownPeakDate && report.maxDrawdownTroughDate
+    clampZero(report.maxDrawdownPct) < 0 && report.maxDrawdownPeakDate && report.maxDrawdownTroughDate
       ? `${report.maxDrawdownPeakDate} → ${report.maxDrawdownTroughDate} → ${report.maxDrawdownRecoveryDate ?? 'not yet recovered'}`
       : null;
   const diversificationLabel =
@@ -74,6 +74,12 @@ export function RiskSummaryCard({ report, start, end }: { report: RiskReport; st
                     <p className="text-muted-foreground">
                       Duration: <span className="text-foreground font-medium tabular-nums">{report.maxDrawdownDurationDays}d</span>
                     </p>
+                    {report.longestUnderwaterDays > 0 && (
+                      <p className="text-muted-foreground">
+                        Longest underwater:{' '}
+                        <span className="text-foreground font-medium tabular-nums">{report.longestUnderwaterDays}d</span>
+                      </p>
+                    )}
                   </>
                 ) : (
                   <p>Portfolio did not fall below a prior peak during this period.</p>
@@ -93,10 +99,10 @@ export function RiskSummaryCard({ report, start, end }: { report: RiskReport; st
                 </button>
               </TooltipTrigger>
               <TooltipContent className="max-w-xs space-y-1">
-                <p>Sum of standalone group volatilities divided by total portfolio volatility.</p>
+                <p>Sum of weight-scaled standalone group volatilities divided by total portfolio volatility.</p>
                 {report.sumStandaloneVolPct != null && report.annualizedVolatilityPct != null && (
                   <div className="flex justify-between gap-4">
-                    <span>Standalone sum</span>
+                    <span>Weighted standalone sum</span>
                     <span className="font-medium tabular-nums">{fmtUnsignedPct(report.sumStandaloneVolPct)}</span>
                   </div>
                 )}

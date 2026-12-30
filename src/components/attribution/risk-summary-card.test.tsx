@@ -66,7 +66,7 @@ function makeReport(overrides: Partial<RiskReport> = {}): RiskReport {
 
 describe('RiskSummaryCard', () => {
   it('summarizes top risk driver and renders volatility, drawdown dates, diversification, VaR/CVaR, and active days', () => {
-    render(<RiskSummaryCard report={makeReport({ skippedDays: 2 })} start="2025-12-31" end="2026-01-31" />);
+    render(<RiskSummaryCard report={makeReport({ skippedDays: 2, longestUnderwaterDays: 30 })} start="2025-12-31" end="2026-01-31" />);
 
     expect(screen.getByText('AAPL drove 65.00% of portfolio volatility this period.')).toBeInTheDocument();
     expect(screen.getByText(/Close of 2025-12-31 → 2026-01-31/)).toBeInTheDocument();
@@ -79,13 +79,16 @@ describe('RiskSummaryCard', () => {
     const maxDdEl = screen.getByRole('button', { name: /Max drawdown/ });
     expect(maxDdEl).toHaveTextContent('−6.20%');
     expect(maxDdEl).toHaveTextContent('2026-01-01 → 2026-01-10 → 2026-01-25');
-    expect(screen.getByText(/24d/)).toBeInTheDocument();
+    expect(screen.getByText(/Duration:/).closest('p')).toHaveTextContent('24d');
+    expect(screen.getByText(/Longest underwater:/).closest('p')).toHaveTextContent('30d');
 
     expect(screen.getByText(/Current drawdown/).parentElement).toHaveTextContent('−1.50%');
     expect(screen.getByText(/4d since peak/)).toBeInTheDocument();
 
     const divEl = screen.getByRole('button', { name: /Diversification ratio/ });
     expect(divEl).toHaveTextContent('1.33×');
+    expect(screen.getByText(/Sum of weight-scaled standalone group volatilities/)).toBeInTheDocument();
+    expect(screen.getByText('Weighted standalone sum')).toBeInTheDocument();
     expect(screen.getByText(/22\.00%/)).toBeInTheDocument();
     expect(screen.getByText(/25\.00%/)).toBeInTheDocument();
 
@@ -215,5 +218,26 @@ describe('RiskSummaryCard', () => {
 
     expect(screen.getByText(/Current drawdown/).parentElement).toHaveTextContent('0.00%');
     expect(screen.queryByText(/since peak/)).not.toBeInTheDocument();
+  });
+
+  it('hides the max drawdown date span when max drawdown rounds to zero', () => {
+    render(
+      <RiskSummaryCard
+        report={makeReport({
+          maxDrawdownPct: -0.001,
+          maxDrawdownPeakDate: '2026-01-01',
+          maxDrawdownTroughDate: '2026-01-05',
+          maxDrawdownRecoveryDate: '2026-01-09',
+          maxDrawdownDurationDays: 8,
+        })}
+        start="2026-01-01"
+        end="2026-01-31"
+      />,
+    );
+
+    const maxDdEl = screen.getByRole('button', { name: /Max drawdown/ });
+    expect(maxDdEl).toHaveTextContent('0.00%');
+    expect(maxDdEl).not.toHaveTextContent('2026-01-01 →');
+    expect(screen.getByText('Portfolio did not fall below a prior peak during this period.')).toBeInTheDocument();
   });
 });

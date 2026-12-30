@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Risk** report view (`Attribution` | `Risk` toggle persisted in `ui.prefs` as `viewMode`, defaulting to `'attribution'`) with zero new permissions, dependencies, or host API calls:
   - Pure risk engine (`src/lib/attribution/risk.ts`): Euler volatility attribution (`volContributionPp`, `riskSharePct`, `standaloneVolPct`, `riskMinusWeightPp`), diversification ratio and percent volatility reduction, symmetric pairwise Pearson correlation matrix, underwater drawdown curve with peak / trough / recovery dates and duration stats, and historical 95% daily VaR / CVaR (`ANNUALIZATION_DAYS = 365`, `MIN_RISK_DAYS = 5`, `MIN_VAR_DAYS = 20`)
   - Required `daily: DailyPoint[]` attached to every `RollupRow` in `src/lib/attribution/rollup.ts` so risk attribution works across all 5 `Group by` modes (`Holding`, `Currency`, `Account`, `Account group`, `Asset type`)
-  - `RiskSummaryCard`, `DrawdownChart` (underwater area chart pinned at `0%`), `RiskContributionChart` (diverging `Risk share (%)` / `Vol (pp)` bars with `Avg weight (%)` dot marker and Top 6 / Bottom 6 collapse above 12 rows), `CorrelationMatrix` (top 12 active items, theme-safe opacity overlay without `color-mix()`, `bg-card` sticky headers, `aria-label` tooltip buttons, `–` for zero-variance lines), and `RiskView` with sortable 6-column `Risk breakdown` table and footer totals
+  - `RiskSummaryCard`, `DrawdownChart` (underwater area chart pinned at `0%`), `RiskContributionChart` (diverging `Risk share (%)` / `Vol (pp)` bars with `Avg weight (%)` dot marker; above 12 active rows collapses to Top 12 by magnitude or Top 6 / Bottom 6 when both sides have ≥6 rows), `CorrelationMatrix` (top 12 active items, theme-safe opacity overlay without `color-mix()`, `bg-card` sticky headers, inline `maxWidth: '6rem'` column headers, `aria-label` tooltip buttons, `–` for zero-variance lines), and `RiskView` with sortable 6-column `Risk breakdown` table (header `title` tooltips clarifying Euler decomposition and weight-scaled standalone vol) and footer totals
   - Dimensionless-only display in Risk view so balance privacy mode leaks no monetary amounts
   - Playwright E2E test covering the `Risk` view and `docs/risk-view-screenshot.png` preview image
   - `docs/roadmap.md` documenting unimplemented Wealthfolio-gap report ideas, deferred Risk view enhancements, and SDK limits
@@ -24,9 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Added relative recovery tolerance (`RECOVERY_EPS = 1e-12`) in `computeRiskReport` so exact returns to a prior peak (e.g. `$100 → $95 → $100`) clear `underwaterStart` instead of staying stuck unrecovered due to IEEE-754 compounding noise
 - Added exact-equality fast path in `centerSeries` to prevent IEEE-754 floating-point noise on constant non-zero daily returns
 - Advanced `peakDate` on leading skipped zero-value days so pre-deposit days do not anchor drawdown peaks or inflate duration counts
-- Guarded `diversificationRatio` with `sumStandaloneVolPct > 0` to match `diversificationBenefitPct`, and guarded `RiskSummaryCard` current-drawdown duration suffix with `clampZero` so sub-`0.005%` drawdowns do not display `0.00% (Nd since peak)`
+- Guarded `diversificationRatio` with `sumStandaloneVolPct > 0` to match `diversificationBenefitPct`, guarded both `RiskSummaryCard` `Max drawdown` span and current-drawdown duration suffix with `clampZero` so sub-`0.005%` drawdowns render `0.00%` without dates/suffixes, and surfaced `longestUnderwaterDays` in the `Max drawdown` tooltip
+- Clarified weight-scaled standalone volatility wording in `RiskSummaryCard` (`Weighted standalone sum`) and `RiskTable` column header `title` tooltips
+- Replaced non-host Tailwind `max-w-24` class on `CorrelationMatrix` column headers with inline `style={{ maxWidth: '6rem' }}` (and removed the unused preview CSS rule)
+- Aligned `RiskContributionChart` >12-row collapse with `ContributionChart`: splits Top 6 / Bottom 6 only when both positive and negative sets have ≥6 items, otherwise keeps Top 12 by magnitude with `Other (k)` between positives and negatives
 - Scoped the existing `SummaryCard` `Risk` tooltip locator in `e2e/portfolio-insights.spec.ts` so it does not collide with the new `Report view` `Risk` toggle button
 
 ## [1.2.1] - 2026-12-30
