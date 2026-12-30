@@ -459,4 +459,102 @@ describe('buildRollup', () => {
     expect(margin.reconciled).toBe(true);
     expect(byAcct.reduce((s, r) => s + r.contributionPp!.toNumber(), 0)).toBeCloseTo(mixedResult.total.contributionPp!.toNumber(), 10);
   });
+
+  it('attaches aligned daily series summing to portfolio daily gain across all 5 GroupBy modes', () => {
+    const input: AttributionInput = {
+      baseCurrency: 'USD',
+      start: '2026-01-01',
+      end: '2026-01-05',
+      activities: [
+        { date: '2026-01-01', accountId: 'a1', type: 'DEPOSIT', amount: '2000', currency: 'USD' },
+        { date: '2026-01-01', accountId: 'a1', type: 'BUY', assetId: 'VOO', quantity: '5', unitPrice: '100', currency: 'USD' },
+        { date: '2026-01-01', accountId: 'a2', type: 'DEPOSIT', amount: '1000', currency: 'USD' },
+        { date: '2026-01-01', accountId: 'a2', type: 'BUY', assetId: 'VOO', quantity: '5', unitPrice: '100', currency: 'USD' },
+        { date: '2026-01-01', accountId: 'a2', type: 'DEPOSIT', amount: '1000', currency: 'EUR' },
+        { date: '2026-01-01', accountId: 'a2', type: 'BUY', assetId: 'EWG', quantity: '4', unitPrice: '100', currency: 'EUR' },
+        // Same-day inter-account transfer
+        { date: '2026-01-02', accountId: 'a1', type: 'TRANSFER_OUT', amount: '300', currency: 'USD' },
+        { date: '2026-01-02', accountId: 'a2', type: 'TRANSFER_IN', amount: '300', currency: 'USD' },
+        { date: '2026-01-03', accountId: 'a1', type: 'DIVIDEND', assetId: 'VOO', amount: '15', currency: 'USD' },
+        { date: '2026-01-04', accountId: 'a2', type: 'INTEREST', amount: '4', currency: 'EUR' },
+      ],
+      quotes: {
+        VOO: {
+          currency: 'USD',
+          points: [
+            { date: '2026-01-01', value: 100 },
+            { date: '2026-01-02', value: 104 },
+            { date: '2026-01-03', value: 102 },
+            { date: '2026-01-04', value: 106 },
+            { date: '2026-01-05', value: 108 },
+          ],
+        },
+        EWG: {
+          currency: 'EUR',
+          points: [
+            { date: '2026-01-01', value: 100 },
+            { date: '2026-01-02', value: 98 },
+            { date: '2026-01-03', value: 101 },
+            { date: '2026-01-04', value: 103 },
+            { date: '2026-01-05', value: 105 },
+          ],
+        },
+      },
+      fxToBase: {
+        EUR: [
+          { date: '2026-01-01', value: 1.1 },
+          { date: '2026-01-02', value: 1.12 },
+          { date: '2026-01-03', value: 1.09 },
+          { date: '2026-01-04', value: 1.11 },
+          { date: '2026-01-05', value: 1.13 },
+        ],
+      },
+    };
+    const result = attribute(input);
+    const expectedDates = result.daily.map((d) => d.date);
+    const accounts = [
+      { id: 'a1', name: 'Taxable', group: 'Brokerage' },
+      { id: 'a2', name: 'IRA', group: 'Retirement' },
+    ];
+    const assetMeta = {
+      VOO: { instrumentType: 'ETF' },
+      EWG: { instrumentType: 'ETF' },
+    };
+
+    for (const groupBy of GROUP_BY_VALUES) {
+      const rows = buildRollup({
+        groupBy,
+        input,
+        result,
+        accounts,
+        assetMeta,
+        nameOf: (l) => l.id,
+      });
+      expect(rows.length).toBeGreaterThan(0);
+
+      for (const row of rows) {
+        expect(row.daily).toHaveLength(result.daily.length);
+        expect(row.daily.map((d) => d.date)).toEqual(expectedDates);
+        if (groupBy === 'holding') {
+          expect(row.daily).toBe(row.line!.daily);
+        }
+      }
+
+      for (let i = 0; i < result.daily.length; i++) {
+        const gainSum = rows.reduce((s, r) => s.plus(r.daily[i].gain), new Decimal(0));
+        expect(gainSum.minus(result.daily[i].gain).abs().lte('0.0001')).toBe(true);
+      }
+
+      // Verify grouped daily fields match row summary totals at the final day
+      const lastIdx = result.daily.length - 1;
+      for (const row of rows) {
+        const last = row.daily[lastIdx];
+        expect(last.priceEffect.minus(row.priceEffect).abs().lte('0.0001')).toBe(true);
+        expect(last.fxEffect.minus(row.fxEffect).abs().lte('0.0001')).toBe(true);
+        expect(last.income.minus(row.income).abs().lte('0.0001')).toBe(true);
+        expect(last.gain.minus(row.gain).abs().lte('0.0001')).toBe(true);
+        expect(last.value.minus(row.endValue).abs().lte('0.0001')).toBe(true);
+      }
+    }
+  });
 });

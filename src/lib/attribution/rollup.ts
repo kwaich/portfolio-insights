@@ -1,6 +1,6 @@
 import Decimal from 'decimal.js';
 import { attribute } from './attribute';
-import type { AttributionInput, AttributionResult, Components, Gap, LineResult } from './types';
+import type { AttributionInput, AttributionResult, Components, DailyPoint, Gap, LineResult } from './types';
 
 /** Max |residual| in base currency for a reconciliation to pass. */
 const TOLERANCE = new Decimal('0.01');
@@ -39,6 +39,7 @@ export interface RollupRow extends Components {
   standaloneReturnPct: Decimal | null;
   closed: boolean;
   gaps: Gap[];
+  daily: DailyPoint[];
   line?: LineResult;
 }
 
@@ -104,6 +105,17 @@ function sumComponents(lines: LineResult[], portfolioAvgCap: Decimal): Component
   };
 }
 
+function sumDailySeries(lines: LineResult[]): DailyPoint[] {
+  return lines[0].daily.map((pt, i) => ({
+    date: pt.date,
+    priceEffect: sum(lines.map((l) => l.daily[i].priceEffect)),
+    fxEffect: sum(lines.map((l) => l.daily[i].fxEffect)),
+    income: sum(lines.map((l) => l.daily[i].income)),
+    gain: sum(lines.map((l) => l.daily[i].gain)),
+    value: sum(lines.map((l) => l.daily[i].value)),
+  }));
+}
+
 function buildLineGroupRows(
   lines: LineResult[],
   portfolioAvgCap: Decimal,
@@ -132,6 +144,7 @@ function buildLineGroupRows(
       standaloneReturnPct: pp(components.gain, averageCapital),
       closed: g.lines.every((l) => l.closed),
       gaps: g.lines.flatMap((l) => l.gaps),
+      daily: sumDailySeries(g.lines),
     };
   });
 }
@@ -175,6 +188,7 @@ export function buildRollup(params: {
       standaloneReturnPct: line.standaloneReturnPct,
       closed: line.closed,
       gaps: line.gaps,
+      daily: line.daily,
       line,
     }));
   }
@@ -253,6 +267,7 @@ export function buildRollup(params: {
       standaloneReturnPct: pp(t.gain, partAvgCap),
       closed: partResult.lines.every((l) => l.closed),
       gaps: partResult.lines.flatMap((l) => l.gaps),
+      daily: partResult.daily,
     });
   }
   return rows;
