@@ -35,6 +35,7 @@ function makeRow(over: Partial<RollupRow> & { key: string; label: string }): Rol
     standaloneReturnPct: ZERO,
     closed: false,
     gaps: [],
+    daily: [],
     ...over,
   };
 }
