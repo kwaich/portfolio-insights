@@ -55,7 +55,7 @@ Known limits: accounts that track holdings without transactions (`HOLDINGS` mode
 
 ## Screenshots
 
-<img width="1440" height="1610" alt="Portfolio Insights preview showing FX attribution summary, contribution stacked bar chart with net markers, table toolbar, and holdings table with sample data" src="docs/screenshot.png" />
+<img width="1440" height="1659" alt="Portfolio Insights preview showing FX attribution summary, contribution stacked bar chart with net markers, table toolbar, and holdings table with sample data" src="docs/screenshot.png" />
 
 ## License
 
