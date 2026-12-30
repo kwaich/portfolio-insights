@@ -161,4 +161,41 @@ test.describe('Portfolio Insights (mocked SDK)', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('switches to Risk view and renders drawdown, risk contribution, correlation matrix, and table with zero errors', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('list', { name: 'Return breakdown' })).toBeVisible();
+
+    // AnimatedToggleGroup in @wealthfolio/ui renders role="group" with aria-pressed buttons.
+    const reportViewGroup = page.getByRole('group', { name: 'Report view' });
+    await reportViewGroup.getByRole('button', { name: 'Risk' }).click();
+
+    await expect(page.getByRole('button', { name: /Annualized vol/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Max drawdown/ })).toBeVisible();
+    // @wealthfolio/ui CardTitle renders a div (no heading ARIA role).
+    await expect(page.getByText('Underwater drawdown', { exact: true })).toBeVisible();
+    await expect(page.getByText('Risk contribution', { exact: true })).toBeVisible();
+    await expect(page.getByText('Correlation matrix', { exact: true })).toBeVisible();
+    await expect(page.getByText('Risk breakdown', { exact: true })).toBeVisible();
+
+    await expect.poll(async () => page.locator('.recharts-area').count()).toBeGreaterThan(0);
+    await expect.poll(async () => page.locator('.recharts-bar-rectangle').count()).toBeGreaterThan(0);
+
+    const bodyText = await page.locator('body').innerText();
+    expect(bodyText).not.toContain('NaN');
+    expect(bodyText).not.toContain('undefined');
+
+    await reportViewGroup.getByRole('button', { name: 'Attribution' }).click();
+    await expect(page.getByRole('list', { name: 'Return breakdown' })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });
