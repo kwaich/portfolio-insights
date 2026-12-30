@@ -51,7 +51,7 @@ export function CorrelationMatrix({ matrix, riskRows }: { matrix: CorrelationMat
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr>
-                <th scope="col" className="bg-background sticky left-0 z-10 p-2 text-left font-medium" aria-label="Item" />
+                <th scope="col" className="bg-card sticky left-0 z-10 p-2 text-left font-medium" aria-label="Item" />
                 {selected.map((col) => (
                   <th
                     key={col.key}
@@ -69,7 +69,7 @@ export function CorrelationMatrix({ matrix, riskRows }: { matrix: CorrelationMat
                 <tr key={row.key}>
                   <th
                     scope="row"
-                    className="bg-background sticky left-0 z-10 max-w-36 truncate px-2 py-2 text-left font-medium whitespace-nowrap"
+                    className="bg-card sticky left-0 z-10 max-w-36 truncate px-2 py-2 text-left font-medium whitespace-nowrap"
                     title={row.label}
                   >
                     {row.label}
@@ -113,6 +113,7 @@ export function CorrelationMatrix({ matrix, riskRows }: { matrix: CorrelationMat
                           <TooltipTrigger asChild>
                             <button
                               type="button"
+                              aria-label={`${row.label} vs ${col.label}: ${formatted}`}
                               className="focus-visible:ring-ring relative z-[1] h-full w-full cursor-help px-2 py-1.5 font-mono tabular-nums focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
                             >
                               {formatted}

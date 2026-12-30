@@ -79,6 +79,10 @@ export interface RiskReport {
 
 function centerSeries(values: number[]): number[] {
   const m = values.length;
+  const first = values[0];
+  if (values.every((v) => v === first)) {
+    return new Array<number>(m).fill(0);
+  }
   let total = 0;
   for (let i = 0; i < m; i++) total += values[i];
   const mean = total / m;
@@ -149,6 +153,9 @@ export function computeRiskReport(params: { portfolioDaily: PortfolioDailyPoint[
 
     if (prevPort.value.lte(0)) {
       skippedDays += 1;
+      if (portfolioReturns.length === 0) {
+        peakDate = date;
+      }
       const dd = normalizeZero(clamp((wealth / peak - 1) * 100, -100, 0));
       drawdownSeries.push({ date, drawdownPct: dd, peakDate });
       continue;
@@ -288,7 +295,8 @@ export function computeRiskReport(params: { portfolioDaily: PortfolioDailyPoint[
   });
 
   sumStandaloneVolPct = normalizeZero(sumStandaloneVolPct);
-  const diversificationRatio = annualizedVolatilityPct > 0 ? normalizeZero(sumStandaloneVolPct / annualizedVolatilityPct) : null;
+  const diversificationRatio =
+    annualizedVolatilityPct > 0 && sumStandaloneVolPct > 0 ? normalizeZero(sumStandaloneVolPct / annualizedVolatilityPct) : null;
   const diversificationBenefitPct =
     annualizedVolatilityPct > 0 && sumStandaloneVolPct > 0
       ? normalizeZero((1 - annualizedVolatilityPct / sumStandaloneVolPct) * 100)

@@ -200,4 +200,20 @@ describe('RiskSummaryCard', () => {
     expect(screen.getByRole('button', { name: /Annualized vol/ })).toHaveTextContent('n/a');
     expect(document.body.textContent).not.toContain('NaN');
   });
+
+  it('hides the since-peak suffix when current drawdown rounds to zero', () => {
+    render(
+      <RiskSummaryCard
+        report={makeReport({
+          currentDrawdownPct: -0.001,
+          currentDrawdownDays: 5,
+        })}
+        start="2026-01-01"
+        end="2026-01-31"
+      />,
+    );
+
+    expect(screen.getByText(/Current drawdown/).parentElement).toHaveTextContent('0.00%');
+    expect(screen.queryByText(/since peak/)).not.toBeInTheDocument();
+  });
 });

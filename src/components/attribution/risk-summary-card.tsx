@@ -1,7 +1,7 @@
 import { Card, CardContent, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@wealthfolio/ui';
 import type { JSX } from 'react';
 import { MIN_VAR_DAYS, type RiskReport, type RiskRow } from '../../lib/attribution/risk';
-import { fmtPct, fmtUnsignedPct } from '../../lib/format';
+import { clampZero, fmtPct, fmtUnsignedPct } from '../../lib/format';
 
 export function RiskSummaryCard({ report, start, end }: { report: RiskReport; start: string; end: string }): JSX.Element {
   let headline: string;
@@ -83,7 +83,7 @@ export function RiskSummaryCard({ report, start, end }: { report: RiskReport; st
 
             <span>
               Current drawdown <span className="text-foreground font-medium tabular-nums">{fmtPct(report.currentDrawdownPct)}</span>
-              {report.currentDrawdownPct < 0 && report.currentDrawdownDays > 0 && ` (${report.currentDrawdownDays}d since peak)`}
+              {clampZero(report.currentDrawdownPct) < 0 && report.currentDrawdownDays > 0 && ` (${report.currentDrawdownDays}d since peak)`}
             </span>
 
             <Tooltip>

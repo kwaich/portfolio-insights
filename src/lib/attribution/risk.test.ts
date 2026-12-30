@@ -313,6 +313,149 @@ describe('computeRiskReport', () => {
     expect(report.drawdownSeries.every((p) => Number.isFinite(p.drawdownPct))).toBe(true);
   });
 
+  it('does not inflate drawdown peak date or duration across leading zero-value days', () => {
+    // Days 0..2 (Jan 1..3) have value=0; day 3 (Jan 4) opens invested at 100; day 4 (Jan 5) posts a -5% loss.
+    const fixture = buildFixture({
+      groups: [
+        {
+          key: 'asset:A',
+          label: 'Asset A',
+          kind: 'asset',
+          averageWeightPct: null,
+          startValue: 0,
+          dailyGains: [0, 0, 0, -5, 0, 0, 0, 0],
+        },
+      ],
+      portfolioValues: [0, 0, 0, 100, 95, 95, 95, 95, 95],
+    });
+
+    const report = computeRiskReport(fixture);
+
+    expect(report.skippedDays).toBe(3);
+    expect(report.obsCount).toBe(5);
+    expect(report.maxDrawdownPct).toBeCloseTo(-5, 9);
+    expect(report.maxDrawdownPeakDate).toBe('2026-01-04');
+    expect(report.maxDrawdownTroughDate).toBe('2026-01-05');
+    expect(report.maxDrawdownRecoveryDate).toBeNull();
+    expect(report.maxDrawdownDurationDays).toBe(5);
+    expect(report.currentDrawdownDays).toBe(5);
+    expect(report.longestUnderwaterDays).toBe(5);
+  });
+
+  it('treats constant non-zero daily returns as exact zero volatility without IEEE-754 noise', () => {
+    // All-constant portfolio compounding at +0.1% daily for 10 days (pure Decimal to avoid float round-tripping in fixture).
+    const startVal = new Decimal(100);
+    const rate = new Decimal('0.001');
+    let value = startVal;
+    let cumGain = new Decimal(0);
+    const allConstPortfolio: PortfolioDailyPoint[] = [
+      {
+        date: START_DATE,
+        priceEffect: new Decimal(0),
+        fxEffect: new Decimal(0),
+        income: new Decimal(0),
+        gain: new Decimal(0),
+        value: startVal,
+        externalFlows: new Decimal(0),
+      },
+    ];
+    const allConstGroupDaily: DailyPoint[] = [
+      {
+        date: START_DATE,
+        priceEffect: new Decimal(0),
+        fxEffect: new Decimal(0),
+        income: new Decimal(0),
+        gain: new Decimal(0),
+        value: startVal,
+      },
+    ];
+    for (let i = 0; i < 10; i++) {
+      const date = addDays(START_DATE, i + 1);
+      const gain = value.times(rate);
+      cumGain = cumGain.plus(gain);
+      value = value.plus(gain);
+      allConstPortfolio.push({
+        date,
+        priceEffect: cumGain,
+        fxEffect: new Decimal(0),
+        income: new Decimal(0),
+        gain: cumGain,
+        value,
+        externalFlows: new Decimal(0),
+      });
+      allConstGroupDaily.push({
+        date,
+        priceEffect: cumGain,
+        fxEffect: new Decimal(0),
+        income: new Decimal(0),
+        gain: cumGain,
+        value,
+      });
+    }
+    const allConstReport = computeRiskReport({
+      portfolioDaily: allConstPortfolio,
+      groups: [
+        {
+          key: 'bond:FLAT',
+          label: 'Constant Yield',
+          kind: 'asset',
+          currency: 'USD',
+          averageWeightPct: 100,
+          daily: allConstGroupDaily,
+        },
+      ],
+    });
+
+    expect(allConstReport.obsCount).toBe(10);
+    expect(allConstReport.annualizedVolatilityPct).toBe(0);
+    expect(allConstReport.sumStandaloneVolPct).toBe(0);
+    expect(allConstReport.diversificationRatio).toBeNull();
+    expect(allConstReport.diversificationBenefitPct).toBeNull();
+    expect(allConstReport.rows[0].standaloneVolPct).toBe(0);
+    expect(allConstReport.rows[0].volContributionPp).toBe(0);
+    expect(allConstReport.rows[0].riskSharePct).toBeNull();
+    expect(allConstReport.rows[0].riskMinusWeightPp).toBeNull();
+    expect(allConstReport.correlation.values).toEqual([[null]]);
+
+    // Single constant non-zero contribution line (+0.1% of start-of-day portfolio value) inside a volatile portfolio.
+    const eqGains = [2, -1.5, 1.8, -0.5, 2.2, -1.2, 1.5, -2, 0.9, 1.1];
+    const mixedPortValues = new Array<number>(11).fill(100);
+    const constLineGains = new Array<number>(10).fill(0.1);
+    const mixedReport = computeRiskReport(
+      buildFixture({
+        groups: [
+          {
+            key: 'asset:EQ',
+            label: 'Equity',
+            kind: 'asset',
+            averageWeightPct: 70,
+            startValue: 70,
+            dailyGains: eqGains,
+          },
+          {
+            key: 'asset:CONST',
+            label: 'Constant Line',
+            kind: 'asset',
+            averageWeightPct: 30,
+            startValue: 30,
+            dailyGains: constLineGains,
+          },
+        ],
+        portfolioValues: mixedPortValues,
+      }),
+    );
+
+    const [eqRow, constRow] = mixedReport.rows;
+    expect(constRow.standaloneVolPct).toBe(0);
+    expect(constRow.volContributionPp).toBe(0);
+    expect(constRow.riskSharePct).toBe(0);
+    expect(eqRow.riskSharePct).toBeCloseTo(100, 9);
+    expect(mixedReport.correlation.values[0][0]).toBe(1);
+    expect(mixedReport.correlation.values[0][1]).toBeNull();
+    expect(mixedReport.correlation.values[1][0]).toBeNull();
+    expect(mixedReport.correlation.values[1][1]).toBeNull();
+  });
+
   it('clamps wealth index at zero on a total-wipeout return (r <= -1)', () => {
     // Day 1 drops -120% (-120 on value 100), subsequent days try to move +50% and -20%.
     const fixture = buildFixture({

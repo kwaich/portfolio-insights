@@ -109,12 +109,15 @@ describe('CorrelationMatrix', () => {
     expect(tooltips).toContain('Beta vs Alpha: −0.35');
     expect(tooltips).toContain('Beta vs Beta: 1.00');
 
-    // Every populated cell button is keyboard focusable
+    // Every populated cell button is keyboard focusable and has an accessible label
     const buttons = screen.getAllByRole('button');
     expect(buttons).toHaveLength(4);
     for (const btn of buttons) {
       expect(btn).toHaveAttribute('type', 'button');
+      expect(btn).toHaveAttribute('aria-label');
     }
+    expect(screen.getByRole('button', { name: 'Alpha vs Beta: −0.35' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Beta vs Alpha: −0.35' })).toBeInTheDocument();
   });
 
   it('never uses color-mix() in inline styles (sandbox browser floor) and uses opacity overlays for off-diagonal cells', () => {
