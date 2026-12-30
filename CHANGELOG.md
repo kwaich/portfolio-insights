@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Risk** report view (`Attribution` | `Risk` toggle persisted in `ui.prefs` as `viewMode`, defaulting to `'attribution'`) with zero new permissions, dependencies, or host API calls:
+  - Pure risk engine (`src/lib/attribution/risk.ts`): Euler volatility attribution (`volContributionPp`, `riskSharePct`, `standaloneVolPct`, `riskMinusWeightPp`), diversification ratio and percent volatility reduction, symmetric pairwise Pearson correlation matrix, underwater drawdown curve with peak / trough / recovery dates and duration stats, and historical 95% daily VaR / CVaR (`ANNUALIZATION_DAYS = 365`, `MIN_RISK_DAYS = 5`, `MIN_VAR_DAYS = 20`)
+  - Required `daily: DailyPoint[]` attached to every `RollupRow` in `src/lib/attribution/rollup.ts` so risk attribution works across all 5 `Group by` modes (`Holding`, `Currency`, `Account`, `Account group`, `Asset type`)
+  - `RiskSummaryCard`, `DrawdownChart` (underwater area chart pinned at `0%`), `RiskContributionChart` (diverging `Risk share (%)` / `Vol (pp)` bars with `Avg weight (%)` dot marker and Top 6 / Bottom 6 collapse above 12 rows), `CorrelationMatrix` (top 12 active items, theme-safe opacity overlay without `color-mix()`, `bg-card` sticky headers, `aria-label` tooltip buttons, `–` for zero-variance lines), and `RiskView` with sortable 6-column `Risk breakdown` table and footer totals
+  - Dimensionless-only display in Risk view so balance privacy mode leaks no monetary amounts
+  - Playwright E2E test covering the `Risk` view and `docs/risk-view-screenshot.png` preview image
+  - `docs/roadmap.md` documenting unimplemented Wealthfolio-gap report ideas, deferred Risk view enhancements, and SDK limits
+
+### Changed
+
+- Updated `docs/screenshot.png` (`1440×1659`) and `README.md` screenshot dimensions to reflect the new `Attribution` | `Risk` toggle; synced Risk view Tailwind utility classes into `.agents/skills/update-screenshot/preview/styles.css`
+- Aligned `src/test/mocks/wealthfolio-ui.tsx` (`AnimatedToggleGroup` `role="group"` + `aria-pressed`, `CardTitle` `<div data-slot="card-title">`) with real `@wealthfolio/ui` DOM output
+
+### Fixed
+
+- Added exact-equality fast path in `centerSeries` to prevent IEEE-754 floating-point noise on constant non-zero daily returns
+- Advanced `peakDate` on leading skipped zero-value days so pre-deposit days do not anchor drawdown peaks or inflate duration counts
+- Guarded `diversificationRatio` with `sumStandaloneVolPct > 0` to match `diversificationBenefitPct`, and guarded `RiskSummaryCard` current-drawdown duration suffix with `clampZero` so sub-`0.005%` drawdowns do not display `0.00% (Nd since peak)`
+- Scoped the existing `SummaryCard` `Risk` tooltip locator in `e2e/portfolio-insights.spec.ts` so it does not collide with the new `Report view` `Risk` toggle button
+
 ## [1.2.1] - 2026-12-30
 
 ### Added
