@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-31
+
 ### Added
 
 - **Risk** report view (`Attribution` | `Risk` toggle persisted in `ui.prefs` as `viewMode`, defaulting to `'attribution'`) with zero new permissions, dependencies, or host API calls:
