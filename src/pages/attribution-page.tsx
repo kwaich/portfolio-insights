@@ -43,6 +43,7 @@ import { AccountFilter } from '../components/attribution/account-filter';
 import { ContributionChart } from '../components/attribution/contribution-chart';
 import { CumulativeChart } from '../components/attribution/cumulative-chart';
 import { HoldingDrawer } from '../components/attribution/holding-drawer';
+import { RiskView } from '../components/attribution/risk-view';
 import { SummaryCard } from '../components/attribution/summary-card';
 import { TableToolbar } from '../components/attribution/table-toolbar';
 import { attribute } from '../lib/attribution/attribute';
@@ -60,6 +61,14 @@ const ALL = 'all';
 const MASK = '••••';
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const HUNDRED = new Decimal(100);
+
+type ViewMode = 'attribution' | 'risk';
+const isViewMode = (v: unknown): v is ViewMode => v === 'attribution' || v === 'risk';
+
+const REPORT_VIEWS: { value: ViewMode; label: string }[] = [
+  { value: 'attribution', label: 'Attribution' },
+  { value: 'risk', label: 'Risk' },
+];
 
 type ChartView = 'bars' | 'cumulative';
 const isChartView = (v: unknown): v is ChartView => v === 'bars' || v === 'cumulative';
@@ -90,6 +99,7 @@ interface Prefs {
   to?: string;
   groupBy: GroupBy;
   chartView: ChartView;
+  viewMode: ViewMode;
   includeHoldingsAccounts?: boolean;
 }
 const DEFAULT_PREFS: Prefs = {
@@ -97,6 +107,7 @@ const DEFAULT_PREFS: Prefs = {
   accountIds: [],
   groupBy: 'holding',
   chartView: 'bars',
+  viewMode: 'attribution',
   includeHoldingsAccounts: false,
 };
 
@@ -119,9 +130,10 @@ function parsePrefs(raw: string | null): { prefs: Prefs; warning?: string } {
   const to = from && rawTo && from > rawTo ? undefined : rawTo;
   const groupBy = isGroupBy(obj.groupBy) ? obj.groupBy : DEFAULT_PREFS.groupBy;
   const chartView = isChartView(obj.chartView) ? obj.chartView : DEFAULT_PREFS.chartView;
+  const viewMode = isViewMode(obj.viewMode) ? obj.viewMode : DEFAULT_PREFS.viewMode;
   const includeHoldingsAccounts =
     typeof obj.includeHoldingsAccounts === 'boolean' ? obj.includeHoldingsAccounts : DEFAULT_PREFS.includeHoldingsAccounts;
-  return { prefs: { period, accountIds, from, to, groupBy, chartView, includeHoldingsAccounts } };
+  return { prefs: { period, accountIds, from, to, groupBy, chartView, viewMode, includeHoldingsAccounts } };
 }
 
 const PERIOD_LABELS: Record<(typeof PERIOD_VALUES)[number], string> = {
@@ -253,6 +265,7 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
   const accountScopeKey = useMemo(() => (scopeAccountIds ? [...scopeAccountIds].sort().join(',') : ALL), [scopeAccountIds]);
   const groupBy: GroupBy = prefs?.groupBy ?? DEFAULT_PREFS.groupBy;
   const chartView: ChartView = prefs?.chartView ?? DEFAULT_PREFS.chartView;
+  const viewMode: ViewMode = prefs?.viewMode ?? DEFAULT_PREFS.viewMode;
   const includeHoldingsAccounts = prefs?.includeHoldingsAccounts === true;
   const includeHoldingsId = useId();
   const hasHoldingsAccounts = base.data?.accounts.some((a) => a.trackingMode === 'HOLDINGS') ?? false;
@@ -519,6 +532,15 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
     <Page>
       <PageHeader heading="Portfolio Insights" text="FX attribution and contribution analysis" />
       <PageContent className="space-y-6">
+        <div>
+          <AnimatedToggleGroup
+            aria-label="Report view"
+            items={REPORT_VIEWS}
+            value={viewMode}
+            onValueChange={(next) => savePrefs({ viewMode: next })}
+            size="sm"
+          />
+        </div>
         <div className="flex flex-wrap items-center gap-3">
           <div className="max-w-full overflow-x-auto">
             <AnimatedToggleGroup
@@ -703,222 +725,244 @@ export function AttributionPage({ ctx }: { ctx: AddonContext }) {
               </Alert>
             )}
 
-            <SummaryCard
-              total={data.result.total}
-              averageCapital={data.result.averageCapital}
-              hasForeignExposure={data.result.lines.some((l) => l.currency !== ccy)}
-              performance={data.performance}
-              signed={signed}
-              start={data.input.start}
-              end={data.input.end}
-              maskMoney={isBalanceHidden}
-            />
-
-            {rollupRows.length === 0 ? (
-              <p className="text-muted-foreground text-sm">No holdings in this period.</p>
+            {viewMode === 'risk' ? (
+              <RiskView
+                portfolioDaily={data.result.daily}
+                rollupRows={rollupRows}
+                groupBy={groupBy}
+                start={data.input.start}
+                end={data.input.end}
+              />
             ) : (
               <>
-                <Card>
-                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
-                    <CardTitle className="text-base">{chartView === 'bars' ? 'Contribution' : 'Cumulative attribution'}</CardTitle>
-                    <AnimatedToggleGroup
-                      aria-label="Chart view"
-                      items={CHART_VIEWS}
-                      value={chartView}
-                      onValueChange={(next) => savePrefs({ chartView: next })}
-                      size="sm"
-                    />
-                  </CardHeader>
-                  <CardContent>
-                    {chartView === 'cumulative' ? (
-                      <CumulativeChart
-                        daily={data.result.daily}
-                        baseCurrency={ccy}
-                        averageCapital={data.result.averageCapital}
-                        maskMoney={isBalanceHidden}
-                      />
-                    ) : (
-                      <ContributionChart
-                        rows={rollupRows}
-                        baseCurrency={ccy}
-                        averageCapital={data.result.averageCapital}
-                        maskMoney={isBalanceHidden}
-                      />
-                    )}
-                  </CardContent>
-                </Card>
+                <SummaryCard
+                  total={data.result.total}
+                  averageCapital={data.result.averageCapital}
+                  hasForeignExposure={data.result.lines.some((l) => l.currency !== ccy)}
+                  performance={data.performance}
+                  signed={signed}
+                  start={data.input.start}
+                  end={data.input.end}
+                  maskMoney={isBalanceHidden}
+                />
 
-                <Card>
-                  <CardHeader className="space-y-3">
-                    <CardTitle className="text-base">Holdings ({ccy})</CardTitle>
-                    <TableToolbar
-                      search={search}
-                      onSearchChange={setSearch}
-                      currency={activeCurrency}
-                      onCurrencyChange={setCurrencyFilter}
-                      currencies={currencies}
-                      hideCash={hideCash}
-                      onHideCashChange={setHideCash}
-                      hideClosed={hideClosed}
-                      onHideClosedChange={setHideClosed}
-                      showCashAndClosedToggles={groupBy === 'holding'}
-                      onExportCsv={() => void handleExportCsv()}
-                      onCopyCsv={() => void handleCopyCsv()}
-                      disableExport={isBalanceHidden}
-                      disableExportTitle={isBalanceHidden ? 'Disabled while balances are hidden' : undefined}
-                    />
-                  </CardHeader>
-                  <CardContent className="overflow-x-auto p-0">
-                    <TooltipProvider>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            {COLUMNS.map((c) => (
-                              <TableHead
-                                key={c.key}
-                                className={c.key === 'name' ? 'bg-card sticky left-0 z-[1] px-2.5' : 'px-2.5 text-right'}
-                                aria-sort={sort.key === c.key ? (sort.desc ? 'descending' : 'ascending') : 'none'}
-                              >
-                                <button
-                                  type="button"
-                                  className="inline-flex items-center gap-1 hover:underline"
-                                  onClick={() => setSort((s) => ({ key: c.key, desc: s.key === c.key ? !s.desc : c.key !== 'name' }))}
-                                >
-                                  {c.label}
-                                  {sort.key === c.key && (sort.desc ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />)}
-                                </button>
-                              </TableHead>
-                            ))}
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {rows.length === 0 ? (
-                            <TableRow>
-                              <TableCell colSpan={COLUMNS.length} className="text-muted-foreground py-6 text-center text-sm">
-                                No rows match the current filters.
-                              </TableCell>
-                            </TableRow>
-                          ) : (
-                            rows.map((row) => {
-                              const foreign = row.currency !== '' && row.currency !== ccy;
-                              const move = foreign ? (fxMoveMap[row.currency] ?? null) : null;
-                              const labelIsCurrency = move !== null && row.label === row.currency;
-                              const fullName = row.kind === 'asset' ? data.fullNames[row.id] : undefined;
-                              const isHolding = groupBy === 'holding' && row.line != null;
-                              return (
-                                <TableRow key={row.key}>
-                                  <TableCell className="bg-card sticky left-0 z-[1] px-2.5 font-medium whitespace-nowrap">
-                                    <div className="flex flex-col">
-                                      <span className="inline-flex items-center gap-1">
-                                        {isHolding ? (
-                                          <button
-                                            type="button"
-                                            className="cursor-pointer text-left hover:underline"
-                                            title={fullName}
-                                            onClick={() => setSelection({ key: row.key, scope: selectionScope })}
-                                          >
-                                            {row.label}
-                                          </button>
-                                        ) : labelIsCurrency ? (
-                                          <Tooltip>
-                                            <TooltipTrigger asChild>
-                                              <button type="button" className="cursor-help underline decoration-dotted underline-offset-4">
-                                                {row.label}
-                                              </button>
-                                            </TooltipTrigger>
-                                            <TooltipContent className="max-w-xs">{move}</TooltipContent>
-                                          </Tooltip>
-                                        ) : (
-                                          row.label
-                                        )}
-                                        {row.kind === 'asset' && row.closed && (
-                                          <Badge variant="secondary" className="ml-1">
-                                            Closed
-                                          </Badge>
-                                        )}
-                                        {!row.reconciled && (
-                                          <AlertTriangle
-                                            className="text-destructive h-4 w-4"
-                                            aria-label={`Does not reconcile (off by ${isBalanceHidden ? MASK : money.format(row.residual.toNumber())})`}
-                                          />
-                                        )}
-                                        {move && !labelIsCurrency ? (
-                                          <Tooltip>
-                                            <TooltipTrigger asChild>
+                {rollupRows.length === 0 ? (
+                  <p className="text-muted-foreground text-sm">No holdings in this period.</p>
+                ) : (
+                  <>
+                    <Card>
+                      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+                        <CardTitle className="text-base">{chartView === 'bars' ? 'Contribution' : 'Cumulative attribution'}</CardTitle>
+                        <AnimatedToggleGroup
+                          aria-label="Chart view"
+                          items={CHART_VIEWS}
+                          value={chartView}
+                          onValueChange={(next) => savePrefs({ chartView: next })}
+                          size="sm"
+                        />
+                      </CardHeader>
+                      <CardContent>
+                        {chartView === 'cumulative' ? (
+                          <CumulativeChart
+                            daily={data.result.daily}
+                            baseCurrency={ccy}
+                            averageCapital={data.result.averageCapital}
+                            maskMoney={isBalanceHidden}
+                          />
+                        ) : (
+                          <ContributionChart
+                            rows={rollupRows}
+                            baseCurrency={ccy}
+                            averageCapital={data.result.averageCapital}
+                            maskMoney={isBalanceHidden}
+                          />
+                        )}
+                      </CardContent>
+                    </Card>
+
+                    <Card>
+                      <CardHeader className="space-y-3">
+                        <CardTitle className="text-base">Holdings ({ccy})</CardTitle>
+                        <TableToolbar
+                          search={search}
+                          onSearchChange={setSearch}
+                          currency={activeCurrency}
+                          onCurrencyChange={setCurrencyFilter}
+                          currencies={currencies}
+                          hideCash={hideCash}
+                          onHideCashChange={setHideCash}
+                          hideClosed={hideClosed}
+                          onHideClosedChange={setHideClosed}
+                          showCashAndClosedToggles={groupBy === 'holding'}
+                          onExportCsv={() => void handleExportCsv()}
+                          onCopyCsv={() => void handleCopyCsv()}
+                          disableExport={isBalanceHidden}
+                          disableExportTitle={isBalanceHidden ? 'Disabled while balances are hidden' : undefined}
+                        />
+                      </CardHeader>
+                      <CardContent className="overflow-x-auto p-0">
+                        <TooltipProvider>
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                {COLUMNS.map((c) => (
+                                  <TableHead
+                                    key={c.key}
+                                    className={c.key === 'name' ? 'bg-card sticky left-0 z-[1] px-2.5' : 'px-2.5 text-right'}
+                                    aria-sort={sort.key === c.key ? (sort.desc ? 'descending' : 'ascending') : 'none'}
+                                  >
+                                    <button
+                                      type="button"
+                                      className="inline-flex items-center gap-1 hover:underline"
+                                      onClick={() => setSort((s) => ({ key: c.key, desc: s.key === c.key ? !s.desc : c.key !== 'name' }))}
+                                    >
+                                      {c.label}
+                                      {sort.key === c.key &&
+                                        (sort.desc ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />)}
+                                    </button>
+                                  </TableHead>
+                                ))}
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {rows.length === 0 ? (
+                                <TableRow>
+                                  <TableCell colSpan={COLUMNS.length} className="text-muted-foreground py-6 text-center text-sm">
+                                    No rows match the current filters.
+                                  </TableCell>
+                                </TableRow>
+                              ) : (
+                                rows.map((row) => {
+                                  const foreign = row.currency !== '' && row.currency !== ccy;
+                                  const move = foreign ? (fxMoveMap[row.currency] ?? null) : null;
+                                  const labelIsCurrency = move !== null && row.label === row.currency;
+                                  const fullName = row.kind === 'asset' ? data.fullNames[row.id] : undefined;
+                                  const isHolding = groupBy === 'holding' && row.line != null;
+                                  return (
+                                    <TableRow key={row.key}>
+                                      <TableCell className="bg-card sticky left-0 z-[1] px-2.5 font-medium whitespace-nowrap">
+                                        <div className="flex flex-col">
+                                          <span className="inline-flex items-center gap-1">
+                                            {isHolding ? (
                                               <button
                                                 type="button"
-                                                className="text-muted-foreground ml-1 cursor-help text-xs underline decoration-dotted underline-offset-4"
+                                                className="cursor-pointer text-left hover:underline"
+                                                title={fullName}
+                                                onClick={() => setSelection({ key: row.key, scope: selectionScope })}
                                               >
-                                                {row.currency}
+                                                {row.label}
                                               </button>
-                                            </TooltipTrigger>
-                                            <TooltipContent className="max-w-xs">{move}</TooltipContent>
-                                          </Tooltip>
-                                        ) : (
-                                          foreign &&
-                                          row.kind === 'asset' && <span className="text-muted-foreground ml-1 text-xs">{row.currency}</span>
-                                        )}
-                                      </span>
-                                      {fullName && (
-                                        <span
-                                          className="text-muted-foreground block max-w-[180px] truncate overflow-hidden text-xs font-normal"
-                                          style={{ maxWidth: 180 }}
-                                          title={fullName}
-                                        >
-                                          {fullName}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </TableCell>
-                                  <ValueCells
-                                    c={row}
-                                    money={amount}
-                                    signed={signedAmount}
-                                    notApplicable={{ price: row.kind === 'cash', income: row.kind === 'cash', fx: row.currency === ccy }}
-                                    averageWeightPct={row.averageWeightPct}
-                                    standaloneReturnPct={row.standaloneReturnPct}
-                                    maskMoney={isBalanceHidden}
-                                  />
-                                </TableRow>
-                              );
-                            })
-                          )}
-                        </TableBody>
-                        <TableFooter className="bg-muted">
-                          <TableRow className="font-semibold">
-                            <TableCell className="bg-muted sticky left-0 z-[1] px-2.5">Total</TableCell>
-                            <ValueCells
-                              c={data.result.total}
-                              money={amount}
-                              signed={signedAmount}
-                              averageWeightPct={data.result.averageCapital.gt(0) ? HUNDRED : null}
-                              standaloneReturnPct={data.result.total.contributionPp}
-                              maskMoney={isBalanceHidden}
-                            />
-                          </TableRow>
-                        </TableFooter>
-                      </Table>
-                    </TooltipProvider>
-                  </CardContent>
-                </Card>
+                                            ) : labelIsCurrency ? (
+                                              <Tooltip>
+                                                <TooltipTrigger asChild>
+                                                  <button
+                                                    type="button"
+                                                    className="cursor-help underline decoration-dotted underline-offset-4"
+                                                  >
+                                                    {row.label}
+                                                  </button>
+                                                </TooltipTrigger>
+                                                <TooltipContent className="max-w-xs">{move}</TooltipContent>
+                                              </Tooltip>
+                                            ) : (
+                                              row.label
+                                            )}
+                                            {row.kind === 'asset' && row.closed && (
+                                              <Badge variant="secondary" className="ml-1">
+                                                Closed
+                                              </Badge>
+                                            )}
+                                            {!row.reconciled && (
+                                              <AlertTriangle
+                                                className="text-destructive h-4 w-4"
+                                                aria-label={`Does not reconcile (off by ${isBalanceHidden ? MASK : money.format(row.residual.toNumber())})`}
+                                              />
+                                            )}
+                                            {move && !labelIsCurrency ? (
+                                              <Tooltip>
+                                                <TooltipTrigger asChild>
+                                                  <button
+                                                    type="button"
+                                                    className="text-muted-foreground ml-1 cursor-help text-xs underline decoration-dotted underline-offset-4"
+                                                  >
+                                                    {row.currency}
+                                                  </button>
+                                                </TooltipTrigger>
+                                                <TooltipContent className="max-w-xs">{move}</TooltipContent>
+                                              </Tooltip>
+                                            ) : (
+                                              foreign &&
+                                              row.kind === 'asset' && (
+                                                <span className="text-muted-foreground ml-1 text-xs">{row.currency}</span>
+                                              )
+                                            )}
+                                          </span>
+                                          {fullName && (
+                                            <span
+                                              className="text-muted-foreground block max-w-[180px] truncate overflow-hidden text-xs font-normal"
+                                              style={{ maxWidth: 180 }}
+                                              title={fullName}
+                                            >
+                                              {fullName}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </TableCell>
+                                      <ValueCells
+                                        c={row}
+                                        money={amount}
+                                        signed={signedAmount}
+                                        notApplicable={{
+                                          price: row.kind === 'cash',
+                                          income: row.kind === 'cash',
+                                          fx: row.currency === ccy,
+                                        }}
+                                        averageWeightPct={row.averageWeightPct}
+                                        standaloneReturnPct={row.standaloneReturnPct}
+                                        maskMoney={isBalanceHidden}
+                                      />
+                                    </TableRow>
+                                  );
+                                })
+                              )}
+                            </TableBody>
+                            <TableFooter className="bg-muted">
+                              <TableRow className="font-semibold">
+                                <TableCell className="bg-muted sticky left-0 z-[1] px-2.5">Total</TableCell>
+                                <ValueCells
+                                  c={data.result.total}
+                                  money={amount}
+                                  signed={signedAmount}
+                                  averageWeightPct={data.result.averageCapital.gt(0) ? HUNDRED : null}
+                                  standaloneReturnPct={data.result.total.contributionPp}
+                                  maskMoney={isBalanceHidden}
+                                />
+                              </TableRow>
+                            </TableFooter>
+                          </Table>
+                        </TooltipProvider>
+                      </CardContent>
+                    </Card>
+                  </>
+                )}
+
+                <HoldingDrawer
+                  line={selectedLine}
+                  name={selectedLine ? nameOf(selectedLine) : ''}
+                  fullName={selectedLine && selectedLine.kind === 'asset' ? data.fullNames[selectedLine.id] : undefined}
+                  baseCurrency={ccy}
+                  averageCapital={data.result.averageCapital}
+                  start={data.input.start}
+                  end={data.input.end}
+                  fxMove={selectedLine && selectedLine.currency !== ccy ? (fxMoveMap[selectedLine.currency] ?? null) : null}
+                  activities={data.input.activities}
+                  resyncPending={resync.isPending}
+                  onResync={(assetId) => resync.mutate([assetId])}
+                  onClose={() => setSelection(null)}
+                  maskMoney={isBalanceHidden}
+                />
               </>
             )}
-
-            <HoldingDrawer
-              line={selectedLine}
-              name={selectedLine ? nameOf(selectedLine) : ''}
-              fullName={selectedLine && selectedLine.kind === 'asset' ? data.fullNames[selectedLine.id] : undefined}
-              baseCurrency={ccy}
-              averageCapital={data.result.averageCapital}
-              start={data.input.start}
-              end={data.input.end}
-              fxMove={selectedLine && selectedLine.currency !== ccy ? (fxMoveMap[selectedLine.currency] ?? null) : null}
-              activities={data.input.activities}
-              resyncPending={resync.isPending}
-              onResync={(assetId) => resync.mutate([assetId])}
-              onClose={() => setSelection(null)}
-              maskMoney={isBalanceHidden}
-            />
           </>
         )}
       </PageContent>

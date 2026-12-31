@@ -62,9 +62,9 @@ export function AnimatedToggleGroup<T extends string>({
   size?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={ariaLabel}>
+    <div role="group" aria-label={ariaLabel}>
       {items.map((item) => (
-        <button key={item.value} type="button" role="radio" aria-checked={value === item.value} onClick={() => onValueChange(item.value)}>
+        <button key={item.value} type="button" aria-pressed={value === item.value} onClick={() => onValueChange(item.value)}>
           {item.label}
         </button>
       ))}
@@ -105,8 +105,8 @@ export function CardHeader(props: DivProps) {
   return <div {...props} />;
 }
 
-export function CardTitle(props: HTMLAttributes<HTMLHeadingElement>) {
-  return <h2 {...props} />;
+export function CardTitle(props: DivProps) {
+  return <div data-slot="card-title" {...props} />;
 }
 
 export function CardContent(props: DivProps) {
